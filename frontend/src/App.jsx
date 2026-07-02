@@ -119,6 +119,7 @@ export default function App() {
   const [revertModal, setRevertModal]       = useState(null); // null | log entry
   const [updatingApp, setUpdatingApp]       = useState(null); // app_id being updated
   const [updateError, setUpdateError]       = useState(null); // {app, message} for troubleshoot dialog
+  const [expandedStep, setExpandedStep]     = useState(1);    // which resolution step is open (0 = all closed)
 
   // ── Resizable column system (percentage-based, boundary drag model) ──────────
   // Columns: application, category, current, latest, status, actions
@@ -676,7 +677,7 @@ export default function App() {
       const msg = e.message || "Update failed";
       toast(msg, "error");
       // Store structured error for troubleshoot dialog
-      setUpdateError({ app, message: msg });
+      setUpdateError({ app, message: msg }); setExpandedStep(1);
     }
     setUpdatingApp(null);
   };
@@ -1521,38 +1522,87 @@ export default function App() {
         </div>
       );
 
-      const Step = ({n, title, cmd, expected, ifFailed}) => (
-        <details style={{background:C.card,border:`1px solid ${C.border}`,
-          borderRadius:9,overflow:"hidden",marginBottom:8}}
-          open={n===1}>
-          <summary style={{
-            display:"flex",alignItems:"center",gap:8,padding:"10px 14px",
-            cursor:"pointer",listStyle:"none",userSelect:"none",
+      // ── Resolution step accordion ───────────────────────────────────────
+      // State lives in App.jsx (expandedStep) so it survives re-renders triggered
+      // by mouse events, timerTick, or any other App-level state update.
+      // Click header to open; click again to close; click another to switch.
+      // No onMouseLeave, no hover collapse — content stays visible until the
+      // user explicitly changes the open section.
+      const Step = ({n, title, cmd, expected, ifFailed}) => {
+        const isOpen = expandedStep === n;
+        const toggle = () => setExpandedStep(isOpen ? 0 : n);
+        return (
+          <div style={{
+            background: isOpen ? C.hover : C.card,
+            border: `1px solid ${isOpen ? C.accent + "55" : C.border}`,
+            borderRadius: 9, marginBottom: 8, overflow: "hidden",
+            transition: "border-color .18s, background .18s",
           }}>
-            <span style={{
-              width:18,height:18,borderRadius:"50%",background:C.hover,
-              border:`1px solid ${C.border}`,display:"inline-flex",alignItems:"center",
-              justifyContent:"center",fontSize:10,fontWeight:700,color:C.muted,flexShrink:0,
-            }}>{n}</span>
-            <span style={{fontSize:13,fontWeight:600,color:C.text}}>{title}</span>
-          </summary>
-          <div style={{padding:"0 14px 12px 14px"}}>
-            <Cmd cmd={cmd}/>
-            {expected && (
-              <div style={{fontSize:11,color:(C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E",marginTop:6}}>
-                <span style={{fontWeight:700}}>Expected: </span>{expected}
+            {/* ── Header button ── */}
+            <button
+              onClick={toggle}
+              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }}
+              aria-expanded={isOpen}
+              style={{
+                width: "100%", display: "flex", alignItems: "center", gap: 9,
+                padding: "10px 14px", cursor: "pointer",
+                background: "none", border: "none", textAlign: "left",
+              }}
+            >
+              {/* Step number circle */}
+              <span style={{
+                width: 20, height: 20, borderRadius: "50%", flexShrink: 0,
+                background: isOpen ? C.accent : C.surface,
+                border: `1.5px solid ${isOpen ? C.accent : C.border}`,
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                fontSize: 10, fontWeight: 700,
+                color: isOpen ? "#fff" : C.muted,
+                transition: "all .18s",
+              }}>{n}</span>
+
+              {/* Title */}
+              <span style={{
+                fontSize: 13, fontWeight: 600, flex: 1,
+                color: isOpen ? C.text : C.muted,
+                transition: "color .18s",
+              }}>{title}</span>
+
+              {/* Rotating chevron */}
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none"
+                stroke={isOpen ? C.accent : C.muted} strokeWidth="2.5"
+                strokeLinecap="round" strokeLinejoin="round"
+                aria-hidden="true"
+                style={{ flexShrink: 0, transition: "transform .2s, stroke .18s", transform: isOpen ? "rotate(180deg)" : "rotate(0deg)" }}>
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </button>
+
+            {/* ── Animated content panel ── */}
+            <div style={{
+              maxHeight: isOpen ? "800px" : "0px",
+              opacity: isOpen ? 1 : 0,
+              overflow: "hidden",
+              transition: "max-height .2s ease, opacity .18s ease",
+            }}>
+              <div style={{ padding: "0 14px 12px 14px" }}>
+                <Cmd cmd={cmd}/>
+                {expected && (
+                  <div style={{ fontSize: 11, color: (C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E", marginTop: 6 }}>
+                    <span style={{ fontWeight: 700 }}>Expected: </span>{expected}
+                  </div>
+                )}
+                {ifFailed && (
+                  <div style={{ marginTop: 8, borderTop: `1px solid ${C.border}`, paddingTop: 8 }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase",
+                      letterSpacing: ".5px", color: "#e05c5c", marginBottom: 4 }}>If failed:</div>
+                    <Cmd cmd={ifFailed}/>
+                  </div>
+                )}
               </div>
-            )}
-            {ifFailed && (
-              <div style={{marginTop:8,borderTop:`1px solid ${C.border}`,paddingTop:8}}>
-                <div style={{fontSize:10,fontWeight:700,textTransform:"uppercase",
-                  letterSpacing:".5px",color:"#e05c5c",marginBottom:4}}>If failed:</div>
-                <Cmd cmd={ifFailed}/>
-              </div>
-            )}
+            </div>
           </div>
-        </details>
-      );
+        );
+      };
 
       return (
         <div className="ov" onClick={e=>e.target===e.currentTarget&&setUpdateError(null)}>
