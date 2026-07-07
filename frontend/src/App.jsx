@@ -117,7 +117,11 @@ export default function App() {
   const [logModal, setLogModal]             = useState(null); // null | app object
   const [updateLogs, setUpdateLogs]         = useState([]);
   const [revertModal, setRevertModal]       = useState(null); // null | log entry
-  const [updatingApp, setUpdatingApp]       = useState(null); // app_id being updated
+  const [updatingApps, setUpdatingApps]     = useState({});   // { [appId]: true } — set of in-flight update IDs
+  // Helpers — stable references via closure over setUpdatingApps
+  const isUpdating   = id  => !!updatingApps[id];
+  const startUpdating = id => setUpdatingApps(s => ({ ...s, [id]: true }));
+  const stopUpdating  = id => setUpdatingApps(s => { const n = { ...s }; delete n[id]; return n; });
   const [updateError, setUpdateError]       = useState(null); // {app, message} for troubleshoot dialog
   const [expandedStep, setExpandedStep]     = useState(1);    // which resolution step is open (0 = all closed)
 
@@ -206,7 +210,7 @@ export default function App() {
     document.addEventListener("mouseup", onUp);
   };
 
-  const toast = (msg, type="success") => { setNotif({msg,type}); setTimeout(()=>setNotif(null),3500); };
+  const toast = (msg, type="success", ms=3500) => { setNotif({msg,type}); setTimeout(()=>setNotif(null), ms); };
 
   // ── Bootstrap: load categories + branding (public, before auth) ───────────
   useEffect(() => {
@@ -660,26 +664,35 @@ export default function App() {
     try { setHistory(await auth.api(`/apps/${app.id}/history`)); } catch { setHistory([]); }
   };
   const triggerUpdate = async (app) => {
-    // If auto_update is "ask", confirm before proceeding
+    // Guard: ignore duplicate clicks while this app is already updating
+    if (isUpdating(app.id)) return;
+
     if (app.auto_update === "ask" || app.auto_update === "off") {
       const confirmed = window.confirm(
         `Update ${app.name}?\n\n${app.version} → ${app.latest_version}\n\nThis will update the compose file on the remote host and restart the service.`
       );
       if (!confirmed) return;
     }
-    setUpdatingApp(app.id);
+
+    // Transition to "updating" state immediately
+    startUpdating(app.id);
     setUpdateError(null);
+
+    // Immediate feedback — update request is being sent
+    toast(`✓ Update started for ${app.name} — usually completes in under 2 minutes`, "info", 4000);
+
     try {
       const r = await auth.api(`/apps/${app.id}/update`, {method:"POST"});
       setApps(p=>p.map(a=>a.id===app.id?r.app:a));
-      toast(`${app.name} updated to ${r.to}`);
+      toast(`✓ ${app.name} updated to ${r.to}`);
     } catch(e) {
       const msg = e.message || "Update failed";
       toast(msg, "error");
-      // Store structured error for troubleshoot dialog
       setUpdateError({ app, message: msg }); setExpandedStep(1);
     }
-    setUpdatingApp(null);
+
+    // Always clear the updating state — success or failure
+    stopUpdating(app.id);
   };
 
   const removeApp = async id => {
@@ -1026,7 +1039,13 @@ export default function App() {
                 onDragOver={e=>{e.preventDefault();e.currentTarget.classList.add("drag-over-card");handleDragOver(e,app.id);}}
                 onDragLeave={e=>e.currentTarget.classList.remove("drag-over-card")}
                 onDrop={e=>{e.currentTarget.classList.remove("drag-over-card");handleDrop();}}
-                onDragEnd={()=>document.querySelectorAll(".drag-over-card").forEach(el=>el.classList.remove("drag-over-card"))}>
+                onDragEnd={()=>document.querySelectorAll(".drag-over-card").forEach(el=>el.classList.remove("drag-over-card"))}
+                style={isUpdating(app.id)?{
+                  transform:"translateY(-3px)",
+                  boxShadow:`0 12px 36px ${C.accent}28`,
+                  borderColor:C.accent+"44",
+                  transition:"transform .25s ease,box-shadow .25s ease,border-color .25s ease",
+                }:{}}>
                 <div className="ch">
                   <div className="drag-handle" title="Drag to reorder" aria-label="Drag to reorder" onMouseDown={e=>e.stopPropagation()}><Icon name="drag" size={14}/></div>
                   <AppIcon name={app.name} image={app.image||""} customIcon={app.custom_icon} iconData={app.icon_data}
@@ -1040,9 +1059,19 @@ export default function App() {
                       onMouseEnter={e=>e.currentTarget.style.color=C.accent}
                       onMouseLeave={e=>e.currentTarget.style.color=""}>{app.image}{app.version?":"+app.version:""}</div>
                   </div>
-                  <div className="sb" style={{background:_st.bg,color:_st.fg,border:`1px solid ${_st.border}`}}>
-                    <span style={{width:6,height:6,borderRadius:"50%",background:sc,display:"inline-block"}}/>
-                    {app.status==="up-to-date"?"OK":app.status==="pinned"?"pinned":app.status}
+                  {/* Status badge — shows "Updating…" with accent color during update */}
+                  <div className="sb" style={{
+                    background: isUpdating(app.id) ? C.accent+"1e" : _st.bg,
+                    color:      isUpdating(app.id) ? C.accent      : _st.fg,
+                    border:     `1px solid ${isUpdating(app.id) ? C.accent+"55" : _st.border}`,
+                    transition: "all .22s ease",
+                  }}>
+                    <span style={{
+                      width:6,height:6,borderRadius:"50%",display:"inline-block",
+                      background: isUpdating(app.id) ? C.accent : sc,
+                      animation:  isUpdating(app.id) ? "pulse 1.4s ease-in-out infinite" : "none",
+                    }}/>
+                    {isUpdating(app.id) ? "Updating…" : (app.status==="up-to-date"?"OK":app.status==="pinned"?"pinned":app.status)}
                   </div>
                 </div>
                 {app.status==="error"&&app.last_error&&<div className="err-msg">{app.last_error}</div>}
@@ -1086,21 +1115,47 @@ export default function App() {
                       </svg>
                     </span>}
                   </div>
+
+                  {/* Helper text — fades in while update is running */}
+                  {isUpdating(app.id) && (
+                    <div style={{
+                      fontSize:11,color:C.accent,lineHeight:1.65,
+                      margin:"8px 0 0",paddingTop:8,
+                      borderTop:`1px solid ${C.border}`,
+                      animation:"fadeIn .3s ease",
+                    }}>
+                      Update started on remote host.<br/>
+                      Usually completes in under 2 minutes.
+                    </div>
+                  )}
+
                   <div className="cf-foot">
                     <span/>
                     <div style={{display:"flex",alignItems:"center",gap:4}}>
                       {app.host_id && app.status==="outdated" && (
-                        <button onClick={()=>triggerUpdate(app)} disabled={updatingApp===app.id}
-                          title="Update to latest version"
-                          style={{background:"transparent",border:"none",cursor:"pointer",
+                        <button
+                          onClick={()=>triggerUpdate(app)}
+                          disabled={isUpdating(app.id)}
+                          title={isUpdating(app.id) ? "Update in progress…" : "Update to latest version"}
+                          style={{
+                            background:"transparent",border:"none",
+                            cursor: isUpdating(app.id) ? "default" : "pointer",
                             padding:"4px 5px",display:"flex",alignItems:"center",borderRadius:6,
                             color:"#1D9E75",transition:"color .15s,background .15s",
-                            opacity:updatingApp===app.id?0.5:1}}
-                          onMouseEnter={e=>{e.currentTarget.style.color=(C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E";e.currentTarget.style.background="#1D9E7514";}}
+                          }}
+                          onMouseEnter={e=>{ if(!isUpdating(app.id)){e.currentTarget.style.color=(C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E";e.currentTarget.style.background="#1D9E7514";}}}
                           onMouseLeave={e=>{e.currentTarget.style.color="#1D9E75";e.currentTarget.style.background="transparent";}}>
-                          {updatingApp===app.id
-                            ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                            : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg>
+                          {isUpdating(app.id)
+                            /* Slow elegant spinner — 1.4s per rotation */
+                            ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
+                                style={{animation:"sp 1.4s linear infinite",display:"inline-block"}}>
+                                <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                              </svg>
+                            /* Idle: cloud-up icon */
+                            : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/>
+                                <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/>
+                              </svg>
                           }
                         </button>
                       )}
@@ -1316,11 +1371,17 @@ export default function App() {
                         gap:1,paddingRight:8,overflow:"visible",flexShrink:0}}>
 
                         <button className={`ic-action${app.host_id&&isOut?" deploy":""}`}
-                          title={app.host_id&&isOut?`Deploy update for ${app.name}`:"No update available"}
-                          disabled={!app.host_id||!isOut||updatingApp===app.id}
-                          style={{opacity:(!app.host_id||!isOut)?0.25:updatingApp===app.id?0.5:1}}
-                          onClick={()=>{if(app.host_id&&isOut)triggerUpdate(app);}}>
-                          <Icon name="cloudUp" size={13}/>
+                          title={isUpdating(app.id) ? "Update in progress…" : app.host_id&&isOut?`Deploy update for ${app.name}`:"No update available"}
+                          disabled={!app.host_id||!isOut||isUpdating(app.id)}
+                          style={{opacity:(!app.host_id||!isOut)?0.25:1}}
+                          onClick={()=>{if(app.host_id&&isOut&&!isUpdating(app.id))triggerUpdate(app);}}>
+                          {isUpdating(app.id)
+                            ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
+                                style={{animation:"sp 1.4s linear infinite",display:"inline-block"}}>
+                                <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                              </svg>
+                            : <Icon name="cloudUp" size={13}/>
+                          }
                         </button>
 
                         <button className="ic-action"
@@ -1716,9 +1777,9 @@ sudo systemctl start vigil-agent`}
             <div className="ma" style={{marginTop:18}}>
               <button className="btn btn-secondary" onClick={()=>setUpdateError(null)}>Close</button>
               <button className="btn btn-primary"
-                disabled={updatingApp===updateError.app.id}
+                disabled={isUpdating(updateError.app.id)}
                 onClick={()=>{ setUpdateError(null); triggerUpdate(updateError.app); }}>
-                {updatingApp===updateError.app.id ? "Retrying…" : "Retry update"}
+                {isUpdating(updateError.app.id) ? "Retrying…" : "Retry update"}
               </button>
             </div>
           </div>
