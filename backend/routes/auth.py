@@ -34,22 +34,113 @@ bp  = Blueprint("auth", __name__)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# QR CODE  (reportlab — already in requirements)
+# QR CODE
 # ══════════════════════════════════════════════════════════════════════════════
+#
+# reportlab is a heavy dependency (full PDF/graphics stack) pulled in for this
+# one function, and it was on the roadmap for removal. On inspection the only
+# way to drop it is to hand-write a QR encoder — Reed-Solomon over GF(256),
+# version selection, mask-pattern scoring — roughly 250 lines of bit twiddling
+# where a silent bug produces a QR that scans incorrectly and nobody can enrol
+# in 2FA. That trade is not worth it.
+#
+# Instead the dependency is now SOFT: if reportlab is missing or fails, TOTP
+# setup still works and the UI falls back to manual secret entry, which every
+# authenticator app supports. Operators who want a slimmer image can remove
+# reportlab from requirements.txt and lose only the QR convenience.
 
-def _qr_svg(text: str, size: int = 200) -> str:
-    """Return an inline SVG QR code string for *text*."""
-    from reportlab.graphics.barcode.qr import QrCodeWidget
-    from reportlab.graphics import renderSVG
-    from reportlab.graphics.shapes import Drawing
-    qr     = QrCodeWidget(text)
-    bounds = qr.getBounds()
-    w, h   = bounds[2] - bounds[0], bounds[3] - bounds[1]
-    d      = Drawing(size, size, transform=[size / w, 0, 0, size / h, 0, 0])
-    d.add(qr)
-    svg = renderSVG.drawToString(d)
-    idx = svg.find("<svg")
-    return svg[idx:] if idx != -1 else svg
+def _qr_svg(text: str, size: int = 200) -> str | None:
+    """
+    Return an inline SVG QR code for *text*, or None if QR rendering is
+    unavailable. Callers must handle None by offering manual entry.
+    """
+    try:
+        from reportlab.graphics.barcode.qr import QrCodeWidget
+        from reportlab.graphics import renderSVG
+        from reportlab.graphics.shapes import Drawing
+    except ImportError:
+        log.info("[TOTP] reportlab not installed — falling back to manual secret entry.")
+        return None
+
+    try:
+        qr     = QrCodeWidget(text)
+        bounds = qr.getBounds()
+        w, h   = bounds[2] - bounds[0], bounds[3] - bounds[1]
+        d      = Drawing(size, size, transform=[size / w, 0, 0, size / h, 0, 0])
+        d.add(qr)
+        svg = renderSVG.drawToString(d)
+        idx = svg.find("<svg")
+        return svg[idx:] if idx != -1 else svg
+    except Exception as exc:                           # noqa: BLE001
+        log.warning("[TOTP] QR rendering failed (%s) — falling back to manual entry.", exc)
+        return None
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TOTP secret storage — encrypted at rest (RISK-04)
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# TOTP secrets used to sit in the database as plaintext base32, so anyone who
+# could read the SQLite file could mint valid 2FA codes indefinitely. They are
+# now AES-256-GCM encrypted with the same key-derivation the agent tokens use.
+#
+# Migration is deliberately lazy rather than a bulk rewrite, because a failed
+# bulk migration would lock users out of their own accounts:
+#
+#   • reads accept BOTH encrypted ("enc1:" prefix) and legacy plaintext values
+#   • a legacy secret is transparently re-encrypted the next time it verifies
+#   • if encryption is unavailable for any reason, we fall back to storing
+#     plaintext rather than breaking login
+#
+# The result is that 2FA keeps working throughout, and secrets become
+# encrypted as users authenticate.
+
+_TOTP_ENC_PREFIX = "enc1:"
+
+
+def _totp_encrypt(secret: str) -> str:
+    """Encrypt a base32 secret for storage. Returns plaintext on failure."""
+    if not secret:
+        return secret
+    try:
+        from routes.hosts import _encrypt_token
+        return _encrypt_token(secret)
+    except Exception as exc:                           # noqa: BLE001
+        log.warning("[TOTP] Could not encrypt secret, storing as-is: %s", exc)
+        return secret
+
+
+def _totp_decrypt(stored: str | None) -> str | None:
+    """
+    Return the usable base32 secret from whatever is in the column.
+
+    Accepts encrypted values and legacy plaintext, so an existing 2FA setup
+    keeps working after the upgrade.
+    """
+    if not stored:
+        return None
+    if not stored.startswith(_TOTP_ENC_PREFIX):
+        return stored                                   # legacy plaintext
+    try:
+        from routes.hosts import _decrypt_token
+        return _decrypt_token(stored)
+    except Exception as exc:                           # noqa: BLE001
+        log.error("[TOTP] Could not decrypt stored secret: %s", exc)
+        return None
+
+
+def _totp_maybe_upgrade(user) -> None:
+    """Re-encrypt a legacy plaintext secret after it has verified successfully."""
+    try:
+        if user.totp_secret and not user.totp_secret.startswith(_TOTP_ENC_PREFIX):
+            upgraded = _totp_encrypt(user.totp_secret)
+            if upgraded.startswith(_TOTP_ENC_PREFIX):
+                user.totp_secret = upgraded
+                db.session.commit()
+                log.info("[TOTP] Secret for '%s' encrypted at rest.", user.username)
+    except Exception as exc:                           # noqa: BLE001
+        # Never let an optimisation break a successful login.
+        log.warning("[TOTP] Could not upgrade stored secret: %s", exc)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -208,8 +299,12 @@ def auth_totp_login():
     if not user.totp_enabled or not user.totp_secret:
         _clear_totp_pending()
         return jsonify({"error": "Invalid session."}), 400
-    if not _totp_verify(user.totp_secret, code):
+    _secret = _totp_decrypt(user.totp_secret)
+    if not _secret or not _totp_verify(_secret, code):
         return jsonify({"error": "Invalid or expired code. Please try again."}), 401
+
+    # Opportunistically encrypt a legacy plaintext secret now that it verified.
+    _totp_maybe_upgrade(user)
 
     _promote_session(user)
     return jsonify({"user": user.to_dict()})
@@ -340,7 +435,7 @@ def auth_totp_confirm():
         return jsonify({"error": "Invalid code. Check your authenticator and try again."}), 401
 
     plain_codes, hashed_json = _generate_backup_codes()
-    user.totp_secret       = secret
+    user.totp_secret       = _totp_encrypt(secret)
     user.totp_enabled      = True
     user.totp_backup_codes = hashed_json
     db.session.commit()

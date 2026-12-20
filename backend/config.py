@@ -56,7 +56,7 @@ SKIP_TAGS = frozenset({
 })
 
 # Channel labels — single definition used by scheduler and notifications
-# IMPORTANT: update both this dict AND frontend/src/constants.js CHANNEL_META
+# IMPORTANT: update both this dict AND CHANNEL_META in frontend/src/components/ChannelPill.jsx
 # whenever a new registry channel is added.
 CH_LABELS = {
     "dockerhub": "Docker Hub",

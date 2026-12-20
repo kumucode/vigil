@@ -19,8 +19,25 @@ export async function apiFetch(path, opts = {}, onUnauthorised = null) {
     if (onUnauthorised) onUnauthorised();
     throw new Error("Unauthorised");
   }
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) throw new Error(await errorMessage(r));
   return r.status === 204 ? null : r.json();
+}
+
+/**
+ * Turn a failed response into a human-readable message. The backend answers
+ * errors as JSON ({"error": "…"}); showing the raw body put braces and
+ * quotes in toasts. Falls back to the status line for HTML error pages
+ * (e.g. an nginx 502 while the backend restarts).
+ */
+async function errorMessage(r) {
+  let text = "";
+  try { text = await r.text(); } catch (_) {}
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === "object") return data.error || data.message || data.detail || text;
+  } catch (_) {}
+  if (!text || /^\s*</.test(text)) return `Request failed (${r.status}${r.statusText ? " " + r.statusText : ""})`;
+  return text.length > 300 ? text.slice(0, 300) + "…" : text;
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────────────

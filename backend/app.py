@@ -89,28 +89,78 @@ def create_app() -> Flask:
         flask_app.config["SECRET_KEY"] = key
 
     # ── Session / cookie security ──────────────────────────────────────────────
-    # Set SECURE_COOKIES=true when running behind a TLS reverse proxy.
     # SESSION_LIFETIME_HOURS is an absolute session lifetime (not idle timeout):
     # sessions expire N hours after login regardless of activity.
     _session_hours = int(os.getenv("SESSION_LIFETIME_HOURS", "12"))
     flask_app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=_session_hours)
     flask_app.config["SESSION_COOKIE_HTTPONLY"]    = True
     flask_app.config["SESSION_COOKIE_SAMESITE"]    = "Lax"
-    flask_app.config["SESSION_COOKIE_SECURE"]      = (
-        os.getenv("SECURE_COOKIES", "").lower() in ("1", "true", "yes")
-    )
+
+    # RISK-03 — the session cookie used to travel in cleartext by default.
+    # Explicit opt-in/opt-out still wins; when unset we mark the cookie Secure
+    # only if the deployment declares an https origin, so a plain-HTTP LAN
+    # install keeps working while a TLS install is protected automatically.
+    _secure_env = os.getenv("SECURE_COOKIES", "").strip().lower()
+    if _secure_env in ("1", "true", "yes"):
+        _secure_cookies = True
+    elif _secure_env in ("0", "false", "no"):
+        _secure_cookies = False
+    else:
+        _secure_cookies = os.getenv("ALLOWED_ORIGIN", "").strip().lower().startswith("https://")
+    flask_app.config["SESSION_COOKIE_SECURE"] = _secure_cookies
 
     db.init_app(flask_app)
 
     # ── CORS ───────────────────────────────────────────────────────────────────
-    allowed_origin = os.getenv("ALLOWED_ORIGIN", "*")
-    CORS(flask_app,
-         resources={r"/api/*": {"origins": allowed_origin}},
-         supports_credentials=True)
+    # RISK-02 — this used to default to "*" while supports_credentials=True,
+    # so any site the user visited could make authenticated requests to Vigil
+    # using their live session cookie. The default is now same-origin only.
+    # Set ALLOWED_ORIGIN explicitly to serve the UI from another origin.
+    _origin_env = os.getenv("ALLOWED_ORIGIN", "").strip()
+    if not _origin_env:
+        # Same-origin: the browser sends no Origin header for these requests,
+        # so no CORS headers are required and none are granted.
+        log.info("[CORS] ALLOWED_ORIGIN unset — same-origin only (recommended).")
+        CORS(flask_app, resources={r"/api/*": {"origins": []}},
+             supports_credentials=True)
+    elif _origin_env == "*":
+        log.warning(
+            "[CORS] ALLOWED_ORIGIN='*' with credentials enabled means ANY website "
+            "can make authenticated requests to Vigil using the logged-in user's "
+            "session cookie. Set it to your actual origin, e.g. "
+            "https://vigil.example.com"
+        )
+        CORS(flask_app, resources={r"/api/*": {"origins": "*"}},
+             supports_credentials=True)
+    else:
+        origins = [o.strip() for o in _origin_env.split(",") if o.strip()]
+        log.info("[CORS] Allowed origins: %s", ", ".join(origins))
+        CORS(flask_app, resources={r"/api/*": {"origins": origins}},
+             supports_credentials=True)
 
     # ── Database init & seeding ────────────────────────────────────────────────
     with flask_app.app_context():
         db.create_all()
+
+        # RISK-17 — the scheduler runs 10 concurrent check threads against
+        # SQLite. In the default rollback-journal mode a writer blocks all
+        # readers, producing "database is locked" errors under load. WAL lets
+        # readers and a writer proceed together; busy_timeout makes competing
+        # writers wait instead of failing immediately.
+        try:
+            with db.engine.connect() as _conn:
+                _mode = _conn.exec_driver_sql("PRAGMA journal_mode=WAL;").scalar()
+                _conn.exec_driver_sql("PRAGMA busy_timeout=5000;")
+                _conn.exec_driver_sql("PRAGMA synchronous=NORMAL;")
+            if str(_mode).lower() == "wal":
+                log.info("[DB] journal_mode=WAL, busy_timeout=5000ms")
+            else:
+                log.warning("[DB] Could not enable WAL (mode=%s) — continuing in %s.",
+                            _mode, _mode)
+        except Exception as exc:                       # noqa: BLE001
+            # Never block startup over a performance pragma.
+            log.warning("[DB] Could not apply SQLite pragmas: %s", exc)
+
         run_migrations(db.engine)
         log.info("Database ready at %s", db_path)
         ensure_default_categories()

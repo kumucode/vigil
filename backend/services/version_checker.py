@@ -21,6 +21,7 @@ Bug fixed in this extraction:
 import json
 import logging
 import os
+import time
 import re
 from datetime import datetime, timezone
 
@@ -76,6 +77,101 @@ def _gl_headers() -> dict:
     return {"PRIVATE-TOKEN": t} if t else {}
 
 
+# ── Rate-limit aware HTTP (RISK-16) ───────────────────────────────────────────
+#
+# Unauthenticated Docker Hub allows roughly 100 pulls per 6 hours per IP, and
+# the tag API is metered too. A 30-app homelab checking every 6 hours hits this
+# routinely. Previously a 429 surfaced as a generic exception, every app landed
+# in `error`, and the scheduler kept hammering the endpoint on the next run.
+#
+# This layer:
+#   • recognises 429 / 401-with-rate-limit as a distinct, retryable condition
+#   • honours Retry-After when the registry supplies it
+#   • retries with exponential backoff inside a single check
+#   • sets a per-registry cooldown so the remaining apps in the same scan fail
+#     fast with a clear message instead of burning the rest of the quota
+
+class RateLimited(RuntimeError):
+    """Registry refused the request because a rate limit was hit."""
+    def __init__(self, registry: str, retry_after: int | None = None):
+        self.registry    = registry
+        self.retry_after = retry_after
+        when = f" Retry in ~{retry_after}s." if retry_after else ""
+        super().__init__(
+            f"{registry} rate limit reached.{when} "
+            f"Add an API token to raise the quota."
+        )
+
+
+# registry name → unix timestamp until which we should not call it again
+_COOLDOWN: dict[str, float] = {}
+_RETRY_BACKOFF = (2, 6, 15)   # seconds between attempts within one check
+
+
+def _cooldown_remaining(registry: str) -> int:
+    return max(0, int(_COOLDOWN.get(registry, 0) - time.time()))
+
+
+def _set_cooldown(registry: str, seconds: int) -> None:
+    _COOLDOWN[registry] = max(_COOLDOWN.get(registry, 0), time.time() + seconds)
+    log.warning("[RATELIMIT] %s cooling down for %ds", registry, seconds)
+
+
+def _http_get(url: str, registry: str, headers: dict | None = None, timeout: int = 12):
+    """
+    GET with rate-limit detection, backoff and a per-registry cooldown.
+    Raises RateLimited when the registry is throttling us.
+    """
+    remaining = _cooldown_remaining(registry)
+    if remaining:
+        raise RateLimited(registry, remaining)
+
+    last_exc = None
+    for attempt, pause in enumerate((0,) + _RETRY_BACKOFF):
+        if pause:
+            time.sleep(pause)
+        try:
+            r = requests.get(url, headers=headers or {}, timeout=timeout)
+        except requests.RequestException as exc:
+            last_exc = exc
+            continue
+
+        # Explicit throttling
+        if r.status_code == 429 or (
+            r.status_code == 401 and "rate" in (r.text or "").lower()[:400]
+        ):
+            retry_after = None
+            for hdr in ("Retry-After", "retry-after"):
+                if hdr in r.headers:
+                    try:
+                        retry_after = int(float(r.headers[hdr]))
+                    except (TypeError, ValueError):
+                        pass
+                    break
+            if attempt < len(_RETRY_BACKOFF):
+                log.info("[RATELIMIT] %s returned %d — retrying (%d/%d)",
+                         registry, r.status_code, attempt + 1, len(_RETRY_BACKOFF))
+                continue
+            cooldown = retry_after or 900          # default 15 min
+            _set_cooldown(registry, cooldown)
+            raise RateLimited(registry, cooldown)
+
+        # Surface how much quota is left, when the registry tells us
+        rem = r.headers.get("RateLimit-Remaining") or r.headers.get("ratelimit-remaining")
+        if rem is not None:
+            try:
+                if int(str(rem).split(";")[0]) <= 5:
+                    log.warning("[RATELIMIT] %s quota nearly exhausted (remaining=%s)",
+                                registry, rem)
+            except (TypeError, ValueError):
+                pass
+
+        r.raise_for_status()
+        return r
+
+    raise RuntimeError(f"{registry} unreachable: {last_exc}")
+
+
 # ── Version comparison ────────────────────────────────────────────────────────
 
 def _semver_key(tag: str) -> tuple:
@@ -103,52 +199,116 @@ def _semver_key(tag: str) -> tuple:
         return (0,)
 
 
+# Build-flavour suffixes. These identify a *build* of a version, not a
+# different version, so they must be ignored when deciding newer/older.
+# "1.27.3-rootless" is the same release as "1.27.3".
+_BUILD_VARIANTS = frozenset({
+    "alpine", "ubuntu", "debian", "slim", "rootless", "rootfs", "distroless",
+    "buster", "bullseye", "bookworm", "trixie", "jammy", "focal", "noble",
+    "amd64", "arm64", "armv7", "armhf", "arm32v7", "arm64v8", "x86", "x64",
+    "fpm", "apache", "cli", "nginx", "standalone", "full", "lite", "core",
+    "windowsservercore", "nanoserver", "jre", "jdk", "openjdk", "python",
+})
+
+# Pre-release markers. Unlike build flavours these DO affect ordering:
+# at equal version numbers, a pre-release is OLDER than the plain release.
+_PRERELEASE_MARKERS = ("rc", "alpha", "beta", "pre", "preview", "snapshot", "m")
+
+_NUM_CORE_RE = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _tag_parts(tag: str):
+    """
+    Decompose a Docker tag into (channel, version_numbers, suffix).
+
+      "nightly-0.9.1.7"  → ("nightly", (0, 9, 1, 7), "")
+      "1.27.3-rootless"  → (None,      (1, 27, 3),   "rootless")
+      "v1.3.0-ls123"     → (None,      (1, 3, 0),    "ls123")
+      "1.0.0-rc2"        → (None,      (1, 0, 0),    "rc2")
+      "latest"           → (None,      None,         "latest")
+
+    Returning the numeric core separately is what lets us compare tags whose
+    build flavours differ — previously any suffix made the comparison bail.
+    """
+    if not tag:
+        return None, None, ""
+    t = tag.strip().lstrip("vV").lower()
+
+    # Leading channel word, e.g. "nightly-0.9.1.7"
+    channel = None
+    m = re.match(r"^([a-z]+)[.\-_](?=\d)", t)
+    if m and m.group(1) in _FLOAT_WORDS:
+        channel = m.group(1)
+        t = t[m.end():]
+
+    m2 = _NUM_CORE_RE.search(t)
+    if not m2:
+        return channel, None, t                    # no numeric part at all
+    nums   = tuple(int(x) for x in m2.group(0).split("."))
+    suffix = (t[:m2.start()] + " " + t[m2.end():]).strip(" -._")
+    return channel, nums, suffix
+
+
+def _is_prerelease(suffix: str) -> bool:
+    s = (suffix or "").strip("-._ ")
+    return any(re.match(rf"^{m}[\d.\-_]*$", s) for m in _PRERELEASE_MARKERS)
+
+
+def _pad(a: tuple, b: tuple):
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)), b + (0,) * (n - len(b))
+
+
 def _smart_gte(cur: str, lat: str):
     """
-    Returns True if cur >= lat (up-to-date), False if cur < lat (outdated).
+    True  → cur is at or ahead of lat (up-to-date)
+    False → cur is behind lat          (outdated)
+    None  → genuinely not comparable
+
     Handles:
-      - Plain semver:              "1.25.5" vs "1.26.0"
-      - Channel-versioned tags:    "nightly-0.8.9.46" vs "nightly-0.9.0.7"
-      - Channel-build short codes: "pr-4990" vs "pr-5218"
-    Returns None when formats are truly incompatible (e.g. "pr-4990" vs "0.60.3").
+      - Plain semver:            "1.25.5"  vs "1.27.3"
+      - Build flavours:          "1.25.5"  vs "1.27.3-rootless"
+      - Channel-versioned tags:  "nightly-0.9.0.10" vs "nightly-0.9.1.7"
+      - Asymmetric channels:     "0.9.0.10" vs "nightly-0.9.1.7"
+      - Pre-releases:            "1.0.0-rc2" vs "1.0.0"
+      - Channel short codes:     "pr-4990" vs "pr-5218"
+
+    Only returns None when neither side yields a version number to compare,
+    because an "unknown" badge on an app that is visibly behind destroys
+    confidence in the whole dashboard.
     """
     if not cur or not lat:
         return True
-    _n      = lambda s: s.lstrip("v")
-    nc, nl  = _n(cur), _n(lat)
-    if nc == nl:
+    _n = lambda s: s.lstrip("vV")
+    nc, nl = _n(cur), _n(lat)
+    if nc.lower() == nl.lower():
         return True
 
-    # Detect whether each side has a channel prefix (nightly-X, beta-X, etc.)
-    # _FLOAT_WORDS is now module-level — no more NameError
-    def _has_channel(s: str) -> bool:
-        return any(
-            re.match(r"^" + re.escape(kw) + r"[.\-_]\d", s.lower())
-            for kw in _FLOAT_WORDS
-        )
+    c_chan, c_nums, c_sfx = _tag_parts(nc)
+    l_chan, l_nums, l_sfx = _tag_parts(nl)
 
-    cur_has_channel = _has_channel(nc)
-    lat_has_channel = _has_channel(nl)
+    # ── Both sides carry version numbers → compare them ──────────────────
+    if c_nums and l_nums:
+        a, b = _pad(c_nums, l_nums)
+        if a != b:
+            return a >= b
 
-    # Both channel-versioned with same channel prefix → use _semver_key
-    if cur_has_channel and lat_has_channel:
-        return _semver_key(nc) >= _semver_key(nl)
+        # Same numbers. A build flavour (alpine/rootless/…) is the same
+        # release, so treat as up-to-date. A pre-release is older than the
+        # plain release of the same number.
+        c_pre, l_pre = _is_prerelease(c_sfx), _is_prerelease(l_sfx)
+        if c_pre and not l_pre:
+            return False            # 1.0.0-rc2  <  1.0.0
+        if l_pre and not c_pre:
+            return True             # 1.0.0      >  1.0.0-rc2
+        return True                 # same version, different build or equal
 
-    # Both plain semver (no channel prefix) → use _semver_key
-    if not cur_has_channel and not lat_has_channel:
-        try:
-            kc = tuple(int(x) for x in nc.split("."))
-            kl = tuple(int(x) for x in nl.split("."))
-            return kc >= kl
-        except ValueError:
-            pass
-        # Channel-build short codes with same prefix: "pr-4990" vs "pr-5218"
-        mc = re.match(r"^(.*[a-zA-Z][.-]?)([0-9]+)$", nc)
-        ml = re.match(r"^(.*[a-zA-Z][.-]?)([0-9]+)$", nl)
-        if mc and ml and mc.group(1) == ml.group(1):
-            return int(mc.group(2)) >= int(ml.group(2))
+    # ── No numbers on either side: channel short codes, e.g. pr-4990 ─────
+    mc = re.match(r"^(.*[a-zA-Z][.\-_]?)(\d+)$", nc)
+    ml = re.match(r"^(.*[a-zA-Z][.\-_]?)(\d+)$", nl)
+    if mc and ml and mc.group(1).lower() == ml.group(1).lower():
+        return int(mc.group(2)) >= int(ml.group(2))
 
-    # Mixed formats (one has channel prefix, other doesn't) → incompatible
     return None
 
 
@@ -281,8 +441,7 @@ def fetch_dockerhub_latest(
 
     def _fetch_all_tags(page_size=100, ordering="name"):
         url = f"{DOCKERHUB_API}/{ns}/{repo}/tags/?page_size={page_size}&ordering={ordering}"
-        r   = requests.get(url, timeout=12)
-        r.raise_for_status()
+        r   = _http_get(url, "Docker Hub")
         return [t["name"] for t in r.json().get("results", [])]
 
     if tag_prefix:
@@ -346,13 +505,47 @@ def fetch_dockerhub_latest(
     # Default: semver-sort recently-pushed tags
     tags  = _fetch_all_tags(50, ordering="last_updated")
     vtags = [t for t in tags if t not in _SKIP_TAGS and _VERSION_RE.match(t)]
-    ver   = sorted(vtags, key=_semver_key, reverse=True)[0] if vtags else None
+    ver   = _pick_best_tag(vtags, channel_tag)
     return ver, "dockerhub"
+
+
+def _pick_best_tag(candidates: list[str], current_tag: str | None = None) -> str | None:
+    """
+    Choose the newest tag, preferring the build flavour the user already tracks.
+
+    Without this, an app on plain "1.25.5" could be told its latest is
+    "1.27.3-rootless" — a different build of the image. The version is right
+    but the tag is one the user is not running, which is confusing and makes
+    the suggested update wrong.
+
+    If nothing matches the tracked flavour we fall back to the whole list, so
+    a genuinely newer release is never hidden.
+    """
+    if not candidates:
+        return None
+
+    want_variant = ""
+    if current_tag:
+        _, _, want_variant = _tag_parts(current_tag)
+        if _is_prerelease(want_variant):
+            want_variant = ""          # don't pin the user to an rc forever
+
+    if want_variant:
+        same = [t for t in candidates if _tag_parts(t)[2] == want_variant]
+        if same:
+            return sorted(same, key=_semver_key, reverse=True)[0]
+    else:
+        # Tracking a plain version → prefer plain tags over flavoured ones.
+        plain = [t for t in candidates if not _tag_parts(t)[2]]
+        if plain:
+            return sorted(plain, key=_semver_key, reverse=True)[0]
+
+    return sorted(candidates, key=_semver_key, reverse=True)[0]
 
 
 def fetch_github_latest(owner: str, repo: str):
     url = f"{GITHUB_API}/repos/{owner}/{repo}/releases/latest"
-    r   = requests.get(url, headers=_gh_headers(), timeout=12)
+    r   = _http_get(url, "GitHub", headers=_gh_headers())
     r.raise_for_status()
     ver = r.json().get("tag_name", "").lstrip("v") or None
     return ver, "github"
@@ -393,7 +586,7 @@ def fetch_github_latest_smart(owner: str, repo_image: str):
 def fetch_gitlab_latest(host: str, namespace: str, project: str):
     encoded = f"{namespace}%2F{project}"
     url     = f"https://{host}/api/v4/projects/{encoded}/releases?per_page=1"
-    r       = requests.get(url, headers=_gl_headers(), timeout=12)
+    r       = _http_get(url, "GitLab", headers=_gl_headers())
     r.raise_for_status()
     releases = r.json()
     if releases:
@@ -407,7 +600,7 @@ def fetch_gitea_latest(host: str, owner: str, repo: str):
     url     = f"https://{host}/api/v1/repos/{owner}/{repo}/releases?limit=1&pre-release=false"
     token   = os.getenv("GITEA_TOKEN", "")
     headers = {"Authorization": f"token {token}"} if token else {}
-    r       = requests.get(url, headers=headers, timeout=12)
+    r       = _http_get(url, "Gitea", headers=headers)
     r.raise_for_status()
     releases = r.json()
     if releases:
@@ -419,7 +612,7 @@ def fetch_gitea_latest(host: str, owner: str, repo: str):
 def fetch_quay_latest(namespace: str, repo: str, tag_prefix=None):
     """Query Quay.io tag list, with optional tag_prefix support."""
     url  = f"{QUAY_API}/{namespace}/{repo}/tag/?limit=100&onlyActiveTags=true"
-    r    = requests.get(url, timeout=12)
+    r    = _http_get(url, "Quay.io")
     r.raise_for_status()
     tags = [t["name"] for t in r.json().get("tags", [])]
     if tag_prefix:
@@ -546,6 +739,16 @@ def check_one(app_id: int, flask_app) -> dict | None:
 
         try:
             latest, channel = resolve_latest_version(entry.image, version_hint=entry.version)
+        except RateLimited as exc:
+            # A rate limit says nothing about the app — it means we could not
+            # look. Keep the previously known version and channel so the card
+            # does not flip to a misleading error state, and leave the status
+            # as-is rather than overwriting good data with noise.
+            entry.last_error      = str(exc)
+            entry.last_checked_at = now_str
+            db.session.commit()
+            log.warning("[RATELIMIT] Skipped %s: %s", entry.image, exc)
+            return {"id": app_id, "ok": False, "rate_limited": True}
         except Exception as exc:
             entry.status            = "error"
             entry.last_error        = str(exc)

@@ -26,7 +26,9 @@ class User(db.Model):
     password_hash   = db.Column(db.String(200), nullable=False)
     must_change_pw  = db.Column(db.Boolean,     nullable=False, default=True)
     created_at      = db.Column(db.DateTime,    default=lambda: datetime.now(timezone.utc))
-    totp_secret     = db.Column(db.String(64),  nullable=True)   # base32; NULL = not configured
+    # Stored AES-256-GCM encrypted with an "enc1:" prefix (RISK-04).
+    # Legacy rows hold a bare base32 secret and are re-encrypted on next use.
+    totp_secret     = db.Column(db.String(255), nullable=True)   # NULL = not configured
     totp_enabled    = db.Column(db.Boolean,     nullable=False, default=False)
     totp_backup_codes = db.Column(db.Text, nullable=True)  # JSON list of hashed codes
 
@@ -107,8 +109,18 @@ class TrackedApp(db.Model):
     service_name          = db.Column(db.String(100), nullable=True)   # service name inside compose file
     auto_update           = db.Column(db.String(20),  nullable=False, default="off")  # off/ask/auto/silent
 
-    def to_dict(self):
-        return {
+    def to_dict(self, include_icon: bool = True):
+        """
+        Serialise for the API.
+
+        include_icon=False omits the base64 `icon_data` blob and exposes
+        `has_icon` instead. Icons can be up to 512 KB each and the dashboard
+        re-fetches /api/apps every 60 seconds, so inlining them made a
+        30-app install transfer megabytes per poll (RISK-21). The list
+        endpoint uses the light form; clients fetch icons from
+        /api/apps/<id>/icon, which is cacheable.
+        """
+        d = {
             "id":                    self.id,
             "image":                 self.image,
             "name":                  self.name,
@@ -120,7 +132,7 @@ class TrackedApp(db.Model):
             "category":              self.category,
             "category_locked":       bool(self.category_locked),
             "custom_icon":           self.custom_icon,
-            "icon_data":             self.icon_data,
+            "has_icon":              bool(self.icon_data),
             "detection_channel":     self.detection_channel,
             "version_source_url":    self.version_source_url,
             "status":                self.status,
@@ -140,6 +152,9 @@ class TrackedApp(db.Model):
             "service_name":          self.service_name or "",
             "auto_update":           self.auto_update or "off",
         }
+        if include_icon:
+            d["icon_data"] = self.icon_data
+        return d
 
 
 # ── Remote host (agent) ────────────────────────────────────────────────────────

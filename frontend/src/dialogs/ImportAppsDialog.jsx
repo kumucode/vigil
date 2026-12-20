@@ -4,7 +4,7 @@ import { useState, useRef } from "react";
  * ImportAppsDialog — JSON backup restore flow.
  *
  * Flow:
- *   1. User clicks "Import JSON" → file picker opens
+ *   1. User picks "Import / Export → Restore backup" → file picker opens
  *   2. File is parsed → preview modal shows counts + app list
  *   3. User picks Merge or Replace-all and confirms
  *   4. Apps are POSTed to /api/apps/import-json (merge) or
@@ -93,7 +93,7 @@ export default function ImportAppsDialog({ open, onClose, C, api, setApps, toast
     <div className="ov" onClick={e => e.target === e.currentTarget && handleClose()}>
       <div className="modal">
         <div className="modal-header">
-          <div className="mt">Import JSON Backup</div>
+          <div className="mt">Restore backup</div>
           <button className="modal-close" onClick={handleClose} title="Close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="1" y1="1" x2="13" y2="13"/><line x1="13" y1="1" x2="1" y2="13"/></svg></button>
         </div>
 
@@ -101,11 +101,11 @@ export default function ImportAppsDialog({ open, onClose, C, api, setApps, toast
           <>
             <p style={{fontSize:13,color:C.muted,marginBottom:18,lineHeight:1.65}}>
               Restore apps from a <strong style={{color:C.text}}>Vigil JSON export</strong>.
-              The file must have been downloaded via the <em>Export</em> button.
+              The file must have been downloaded via <em>Import / Export → Export backup</em>.
             </p>
             {error && (
-              <div style={{background:"#e05c5c18",border:"1px solid #e05c5c44",borderRadius:8,
-                padding:"9px 12px",fontSize:13,color:"#e05c5c",marginBottom:14}}>{error}</div>
+              <div style={{background:C.danger+"18",border:`1px solid ${C.danger}44`,borderRadius:8,
+                padding:"9px 12px",fontSize:13,color:C.danger,marginBottom:14}}>{error}</div>
             )}
             <input ref={fileRef} type="file" accept=".json" style={{display:"none"}}
               onChange={handleFile}/>
@@ -122,13 +122,13 @@ export default function ImportAppsDialog({ open, onClose, C, api, setApps, toast
           <>
             <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:9,
               padding:"12px 14px",marginBottom:16}}>
-              <div style={{fontSize:12,color:C.muted,marginBottom:6}}>
+              <div style={{fontSize:13,color:C.muted,marginBottom:6}}>
                 Exported {parsed.exported_at ? new Date(parsed.exported_at).toLocaleString() : "—"}
               </div>
               <div style={{fontSize:22,fontWeight:800,color:C.text,marginBottom:2}}>
                 {parsed.apps.length}
               </div>
-              <div style={{fontSize:11,color:C.muted,textTransform:"uppercase",letterSpacing:1}}>
+              <div style={{fontSize:13,color:C.muted,textTransform:"uppercase",letterSpacing:1}}>
                 app{parsed.apps.length !== 1 ? "s" : ""} in this file
               </div>
             </div>
@@ -137,13 +137,13 @@ export default function ImportAppsDialog({ open, onClose, C, api, setApps, toast
             <div style={{maxHeight:160,overflowY:"auto",marginBottom:14,
               background:C.input,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px 10px"}}>
               {parsed.apps.slice(0, 8).map((a, i) => (
-                <div key={i} style={{fontSize:11,fontFamily:"'Space Mono',monospace",
+                <div key={i} style={{fontSize:12,fontFamily:"var(--font-mono)",
                   color:C.muted,padding:"3px 0",borderBottom:i<Math.min(7,parsed.apps.length-1)?`1px solid ${C.border}`:"none"}}>
                   {a.image || a.name || "(unknown)"}
                 </div>
               ))}
               {parsed.apps.length > 8 && (
-                <div style={{fontSize:11,color:C.muted,padding:"3px 0",fontStyle:"italic"}}>
+                <div style={{fontSize:13,color:C.muted,padding:"3px 0",fontStyle:"italic"}}>
                   …and {parsed.apps.length - 8} more
                 </div>
               )}
@@ -151,7 +151,7 @@ export default function ImportAppsDialog({ open, onClose, C, api, setApps, toast
 
             {/* Mode picker */}
             <div style={{marginBottom:16}}>
-              <div style={{fontSize:11,fontWeight:700,textTransform:"uppercase",
+              <div style={{fontSize:12,fontWeight:700,textTransform:"uppercase",
                 letterSpacing:".8px",color:C.muted,marginBottom:8}}>Import mode</div>
               {[
                 ["merge",   "Merge",       "Add new apps; skip ones already tracked (safe)"],
@@ -167,23 +167,23 @@ export default function ImportAppsDialog({ open, onClose, C, api, setApps, toast
                     style={{marginTop:2,accentColor:C.accent}}/>
                   <div>
                     <div style={{fontSize:13,fontWeight:700,color:C.text}}>{label}</div>
-                    <div style={{fontSize:11,color:C.muted,marginTop:2}}>{desc}</div>
+                    <div style={{fontSize:13,color:C.muted,marginTop:2}}>{desc}</div>
                   </div>
                 </label>
               ))}
             </div>
 
             {mode === "replace" && (
-              <div style={{background:"#e05c5c18",border:"1px solid #e05c5c44",borderRadius:8,
-                padding:"9px 12px",fontSize:12,color:"#e05c5c",marginBottom:14,lineHeight:1.55}}>
-                <strong style={{color:"#e05c5c"}}>Replace all</strong> will permanently delete all currently tracked apps
+              <div style={{background:C.danger+"18",border:`1px solid ${C.danger}44`,borderRadius:8,
+                padding:"9px 12px",fontSize:12,color:C.danger,marginBottom:14,lineHeight:1.55}}>
+                <strong style={{color:C.danger}}>Replace all</strong> will permanently delete all currently tracked apps
                 before restoring. This cannot be undone.
               </div>
             )}
 
             {error && (
-              <div style={{background:"#e05c5c18",border:"1px solid #e05c5c44",borderRadius:8,
-                padding:"9px 12px",fontSize:13,color:"#e05c5c",marginBottom:14}}>{error}</div>
+              <div style={{background:C.danger+"18",border:`1px solid ${C.danger}44`,borderRadius:8,
+                padding:"9px 12px",fontSize:13,color:C.danger,marginBottom:14}}>{error}</div>
             )}
 
             <div className="ma">

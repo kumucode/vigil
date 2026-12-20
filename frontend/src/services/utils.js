@@ -72,13 +72,37 @@ function _adjust(hex, amt) {
 export function _lighten(hex, frac) { return _adjust(hex,  Math.abs(frac)); }
 export function _darken(hex, frac)  { return _adjust(hex, -Math.abs(frac)); }
 
-export const STATUS_COLORS = {
-  "up-to-date": "#3ce08c",
-  outdated: "#e05c5c",
-  error: "#e08c3c",
-  unknown: "#a78bfa",
-  pinned: "#6b6b8a"
-};
+// ── Contrast helpers (WCAG 2.x) ───────────────────────────────────────────────
+function _rgb(hex) {
+  const clean = (hex||"#000000").replace("#","");
+  const full  = clean.length===3 ? clean.split("").map(c=>c+c).join("") : clean;
+  return [parseInt(full.slice(0,2),16), parseInt(full.slice(2,4),16), parseInt(full.slice(4,6),16)];
+}
+function _luminance(hex) {
+  const [r,g,b] = _rgb(hex).map(v => {
+    const c = v/255;
+    return c <= 0.03928 ? c/12.92 : Math.pow((c+0.055)/1.055, 2.4);
+  });
+  return 0.2126*r + 0.7152*g + 0.0722*b;
+}
+export function _contrastRatio(a, b) {
+  const la = _luminance(a), lb = _luminance(b);
+  return (Math.max(la,lb)+0.05) / (Math.min(la,lb)+0.05);
+}
+/**
+ * Return `fg` nudged (darkened on light backgrounds, lightened on dark ones)
+ * until it reaches `min` contrast against `bg`. Used to derive a readable
+ * text/icon variant of the user-chosen accent — the accent itself is free-form,
+ * so text drawn in it must never be assumed legible.
+ */
+export function ensureContrast(fg, bg, min = 4.5) {
+  let out = /^#[0-9a-f]{6}$/i.test(fg||"") ? fg : _adjust(fg||"#888888", 0);
+  const darkBg = _luminance(bg) < 0.4;
+  for (let i = 0; i < 24 && _contrastRatio(out, bg) < min; i++) {
+    out = darkBg ? _lighten(out, 0.08) : _darken(out, 0.08);
+  }
+  return out;
+}
 
 // Segments that are too generic to use as the app name
 const GENERIC_SEGS = new Set(["server","app","backend","frontend","service","worker",
@@ -106,10 +130,11 @@ export const CSS_TEMPLATE = `/* ════════════════
    Use browser DevTools (F12) to inspect names.
    ═══════════════════════════════════════════ */
 
-/* ── Accent / brand colour ───────────────── */
-/* .btn-p { background: #e05c5c !important; box-shadow: none !important; }
-   .logo-text { color: #e05c5c !important; }
-   .logo-dot  { background: #e05c5c !important; } */
+/* ── Primary buttons ─────────────────────── */
+/* .btn-primary { background: #e05c5c !important; border-color: #e05c5c !important; } */
+
+/* ── Brand name / logo colour ────────────── */
+/* .logo, .logo-text { color: #e05c5c !important; } */
 
 /* ── Card style ──────────────────────────── */
 /* .card { background: #1e1e30 !important; border-radius: 4px !important; } */
@@ -120,6 +145,6 @@ export const CSS_TEMPLATE = `/* ════════════════
 /* ── Font size ───────────────────────────── */
 /* body { font-size: 15px !important; } */
 
-/* ── Hide scheduler dot ──────────────────── */
+/* ── Hide the scheduler status dot ───────── */
 /* .sched-dot { display: none !important; } */
 `;

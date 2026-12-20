@@ -49,34 +49,29 @@ export function resolveChannelUrl(channel, image, versionSourceUrl) {
   return null;
 }
 
+/**
+ * ChannelPill — which registry / release feed an app's version comes from.
+ * Neutral at rest (themed via the .ch-pill class), tinted with the channel's
+ * brand colour on hover. Links to the registry page when a URL is known.
+ */
 export default function ChannelPill({ channel, url }) {
   const m = CHANNEL_META[channel] || CHANNEL_META.unknown;
-  const neutralStyle = {
-    display:"inline-flex",alignItems:"center",gap:4,fontSize:"9.5px",fontWeight:700,
-    padding:"2px 8px",borderRadius:5,cursor:url?"pointer":"default",
-    background:"transparent",color:"#5a5a7a",border:"0.5px solid rgba(255,255,255,0.12)",
-    transition:"background .18s, color .18s, border-color .18s",
+  const tint = e => {
+    e.currentTarget.style.background  = m.color + "22";
+    e.currentTarget.style.borderColor = m.color + "88";
   };
-  const inner = (
-    <span title={url ? `Open ${m.label} page ↗` : m.desc}
-      style={neutralStyle}
-      onMouseEnter={e=>{
-        e.currentTarget.style.background = m.color+"22";
-        e.currentTarget.style.color = m.color;
-        e.currentTarget.style.borderColor = m.color+"44";
-      }}
-      onMouseLeave={e=>{
-        e.currentTarget.style.background = "transparent";
-        e.currentTarget.style.color = "#5a5a7a";
-        e.currentTarget.style.borderColor = "rgba(255,255,255,0.12)";
-      }}
-    >{m.icon} {m.label}</span>
-  );
+  const reset = e => {
+    e.currentTarget.style.background  = "";
+    e.currentTarget.style.borderColor = "";
+  };
+  const content = <><span aria-hidden="true">{m.icon}</span>{m.label}</>;
   if (url) return (
-    <a href={url} target="_blank" rel="noopener noreferrer"
-      style={{textDecoration:"none",display:"inline-flex"}}>
-      {inner}
+    <a className="ch-pill" href={url} target="_blank" rel="noopener noreferrer"
+      title={`Open ${m.label} page ↗`} onMouseEnter={tint} onMouseLeave={reset}>
+      {content}
     </a>
   );
-  return inner;
+  return (
+    <span className="ch-pill" title={m.desc} onMouseEnter={tint} onMouseLeave={reset}>{content}</span>
+  );
 }

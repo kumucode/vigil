@@ -3,34 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>Vigil</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐿️</text></svg>" />
+    <!-- Favicon: the official Vigil logo (frontend/public/, generated from src/assets/vigil-logo.png) -->
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <!-- Load fonts before React so text renders correctly on first paint -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700;800&family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
     <style>
-      /* Base reset loaded before React bundle — guarantees consistent spacing */
+      /* Pre-paint reset. The full stylesheet (theme/globalCss.js) is injected
+         by React; this block only covers the first frame before the bundle
+         runs, so it must not fight the theme: no colours beyond a neutral
+         backdrop, and the same font stacks with full system fallbacks. */
       *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
       html { font-size: 15px; }
-      body {
-        font-family: 'Syne', system-ui, sans-serif;
-        line-height: 1.55;
-        -webkit-font-smoothing: antialiased;
-        -moz-osx-font-smoothing: grayscale;
-        background: #08080f;
-        color: #e8e8f2;
-        min-height: 100vh;
+      :root {
+        --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        --font-display: 'Syne', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+        --font-mono: 'Space Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
       }
-      /* Prevent descenders from clipping in headings */
-      h1, h2, h3, h4, h5, h6 {
-        line-height: 1.4;
-        padding-bottom: 0.05em;
-      }
-      /* Scrollbar */
-      ::-webkit-scrollbar { width: 5px; height: 5px; }
-      ::-webkit-scrollbar-track { background: #10101c; }
-      ::-webkit-scrollbar-thumb { background: #252538; border-radius: 3px; }
+      body { font-family: var(--font-ui); line-height: 1.5; min-height: 100vh; }
+      @media (prefers-color-scheme: dark) { body { background: #08080f; color: #eeeef8; } }
+      @media (prefers-color-scheme: light) { body { background: #F3EEE8; color: #362C23; } }
     </style>
   </head>
   <body>

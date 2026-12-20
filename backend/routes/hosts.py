@@ -33,8 +33,10 @@ import secrets
 from flask import Blueprint, jsonify, request, current_app
 
 from models import Host, TrackedApp, UpdateLog, db
-from utils import now_str, require_auth
-from services.agent_client import agent_request, agent_health, build_tls_context
+from utils import now_str, require_auth, rate_limited
+from services.agent_client import (
+    AgentError, agent_check_path, agent_health, agent_is_outdated, bundled_agent_version,
+)
 from services.update_executor import execute_update, execute_revert
 
 log = logging.getLogger(__name__)
@@ -210,11 +212,46 @@ def test_host(host_id):
         host.status    = "connected"
         host.last_seen = now_str()
         db.session.commit()
-        return jsonify({"status": "connected", "agent": result})
+        version  = str(result.get("version", ""))
+        outdated = agent_is_outdated(version)
+        return jsonify({
+            "status": "connected",
+            "agent": result,
+            "agent_latest": bundled_agent_version(),
+            "agent_outdated": outdated,
+            "warning": ("This agent is older than the one bundled with Vigil. Re-run its "
+                        "installer and choose 'Upgrade' to get path checks and clearer "
+                        "permission errors (keeps your token and certificates).") if outdated else "",
+        })
     except RuntimeError as e:
         host.status = "unreachable"
         db.session.commit()
         return jsonify({"error": str(e), "status": "unreachable"}), 502
+
+
+@bp.post("/api/hosts/<int:host_id>/check-path")
+def check_host_path(host_id):
+    """
+    Dry-run: can the agent on this host read, modify, back up and restart the
+    compose project in `path`?  Always answers 200 with a report when the agent
+    could be reached (the report says ok true/false); 502 only when it cannot.
+    """
+    _, err = require_auth()
+    if err:
+        return err
+    host  = db.get_or_404(Host, host_id)
+    token = _get_token(host.id)
+    if not token:
+        return jsonify({"error": "Token not available. Regenerate the token."}), 400
+    path = str((request.get_json(silent=True) or {}).get("path", "")).strip()
+    if not path:
+        return jsonify({"error": "Enter an install path first."}), 400
+    try:
+        return jsonify(agent_check_path(host, token, path))
+    except AgentError as e:
+        return jsonify({"error": str(e), "code": e.code}), 502
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 502
 
 
 @bp.post("/api/hosts/<int:host_id>/regenerate-token")
@@ -360,11 +397,28 @@ def generate_install_token(host_id):
     host = db.get_or_404(Host, host_id)
 
     from models import InstallToken
-    from datetime import timedelta, timezone
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import or_
     from ca import is_public_ip
 
     # Expire any unused previous tokens for this host
     InstallToken.query.filter_by(host_id=host_id, used=False).delete()
+
+    # RISK-06 — used tokens were never deleted, so this table grew forever.
+    # Tokens are single-use with a 5-minute TTL, so anything used or expired
+    # has no remaining purpose. Prune with a grace window so the record is
+    # still available for a short while if provisioning needs inspecting.
+    _cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    try:
+        _stale = InstallToken.query.filter(
+            or_(InstallToken.used.is_(True),
+                InstallToken.expires_at < _cutoff)
+        ).delete(synchronize_session=False)
+        if _stale:
+            log.info("[TOKENS] Pruned %d spent/expired install token(s)", _stale)
+    except Exception as exc:                          # noqa: BLE001
+        # Housekeeping must never block provisioning.
+        log.warning("[TOKENS] Could not prune install tokens: %s", exc)
 
     raw_token   = "install-" + secrets.token_hex(16)
     raw_dec_key = secrets.token_hex(16)
@@ -391,6 +445,7 @@ def generate_install_token(host_id):
 
 
 @bp.post("/api/agent-provision")
+@rate_limited(max_hits=10, window_seconds=60)
 def agent_provision():
     """
     Public endpoint (no Vigil login required) called by the agent installer.
@@ -409,7 +464,6 @@ def agent_provision():
         return jsonify({"error": "Invalid install token format"}), 400
 
     from models import InstallToken, Host as _Host
-    from datetime import datetime, timezone
 
     candidates = InstallToken.query.filter_by(used=False).all()
     matched    = None

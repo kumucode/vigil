@@ -76,32 +76,24 @@ export default function TzSelect({ value, onChange, inputStyle }) {
   const current = TZ_OPTIONS.find(o=>o.value===value) || {label:value,value};
   return (
     <div ref={ref} style={{position:"relative",flex:1,minWidth:200}}>
-      <div onClick={()=>{setOpen(o=>!o);setQuery("");}}
+      <div role="button" tabIndex={0} aria-haspopup="listbox" aria-expanded={open}
+        onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){e.preventDefault();setOpen(o=>!o);setQuery("");} if(e.key==="Escape"&&open){e.stopPropagation();setOpen(false);} }}
+        onClick={()=>{setOpen(o=>!o);setQuery("");}}
         style={{...inputStyle,display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer",userSelect:"none"}}>
-        <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flex:1}}>{current.label}</span>
+        <span className="trunc" style={{flex:1}} title={current.label}>{current.label}</span>
         <span style={{marginLeft:6,opacity:.5,flexShrink:0}}>▾</span>
       </div>
       {open && (
-        <div style={{position:"absolute",top:"calc(100% + 4px)",left:0,right:0,zIndex:9999,
-          background:"#12121e",border:"1px solid #3a3a5c",borderRadius:8,
-          boxShadow:"0 8px 32px rgba(0,0,0,.6)",overflow:"hidden"}}>
-          <div style={{padding:"6px 8px",borderBottom:"1px solid #3a3a5c"}}>
-            <input autoFocus placeholder="Search timezone…" value={query}
-              onChange={e=>setQuery(e.target.value)}
-              style={{width:"100%",background:"transparent",border:"none",outline:"none",
-                color:"#e8e8f2",fontSize:12,padding:"2px 4px"}}/>
-          </div>
-          <div style={{maxHeight:220,overflowY:"auto"}}>
+        <div className="cat-panel" role="listbox" aria-label="Timezone" style={{left:0,right:0,maxWidth:"none",zIndex:9999}}>
+          <input className="cat-panel-search" autoFocus placeholder="Search timezone…" value={query}
+            onChange={e=>setQuery(e.target.value)}/>
+          <div className="cat-panel-scroll" style={{maxHeight:220}}>
             {filtered.length===0
-              ? <div style={{padding:"10px 12px",color:"#5a5a7a",fontSize:12}}>No results</div>
+              ? <div className="cat-row" style={{cursor:"default",opacity:.7}}>No results</div>
               : filtered.map(o=>(
-                <div key={o.value}
-                  onClick={()=>{onChange(o.value);setOpen(false);setQuery("");}}
-                  style={{padding:"7px 12px",fontSize:12,cursor:"pointer",
-                    background:o.value===value?"#A0A0B822":"transparent",
-                    color:o.value===value?"#A0A0B8":"#c8c8d8",transition:"background .12s"}}
-                  onMouseEnter={e=>e.currentTarget.style.background="#ffffff0d"}
-                  onMouseLeave={e=>e.currentTarget.style.background=o.value===value?"#A0A0B822":"transparent"}>
+                <div key={o.value} role="option" aria-selected={o.value===value}
+                  className={`cat-row${o.value===value?" sel":""}`}
+                  onClick={()=>{onChange(o.value);setOpen(false);setQuery("");}}>
                   {o.label}
                 </div>
               ))

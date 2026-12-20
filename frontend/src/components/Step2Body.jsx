@@ -11,7 +11,7 @@ export default function Step2Body({
     ? Math.max(0, Math.round((new Date(tokenExpiry) - Date.now()) / 1000))
     : 0;
   const pct        = Math.min(100, (secondsLeft / 300) * 100);
-  const timerColor = pct > 40 ? "#1D9E75" : pct > 15 ? "#BA7517" : "#e05c5c";
+  const timerColor = pct > 40 ? C.success : pct > 15 ? C.warning : C.danger;
   const mm         = String(Math.floor(secondsLeft / 60));
   const ss         = String(secondsLeft % 60).padStart(2, "0");
 
@@ -20,12 +20,12 @@ export default function Step2Body({
 
   const copyBtn = (copied, onCopy) => ({
     position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)",
-    background: copied ? "#1D9E7518" : "none",
-    border: copied ? "1px solid #1D9E7540" : "none",
+    background: copied ? C.success+"18" : "none",
+    border: copied ? `1px solid ${C.success}40` : "none",
     borderRadius: 6, cursor: "pointer", padding: "4px 8px",
     display: "flex", alignItems: "center", gap: 4,
-    color: copied ? "#1D9E75" : (C.muted || "#5a5a7a"),
-    fontSize: 11, fontWeight: 600, fontFamily: "'Syne'",
+    color: copied ? C.success : C.muted,
+    fontSize: 12, fontWeight: 600, fontFamily: "var(--font-ui)",
     transition: "all .2s",
   });
 
@@ -37,7 +37,7 @@ export default function Step2Body({
       {hint && <p style={{ margin: "0 0 8px", fontSize: 13, color: C.muted, lineHeight: 1.55 }}>{hint}</p>}
       <div style={{
         background: C.bg, borderRadius: 10, padding: "12px 48px 12px 16px",
-        fontFamily: "'Space Mono',monospace", fontSize: 13, lineHeight: 1.65,
+        fontFamily: "var(--font-mono)", fontSize: 13, lineHeight: 1.65,
         border: `1px solid ${C.border}`, position: "relative",
         wordBreak: "break-all", color: C.text,
       }}>
@@ -58,13 +58,13 @@ export default function Step2Body({
       {/* Public IP warning */}
       {isPublicIp && (
         <div style={{
-          background: "#BA751714", border: "1px solid #BA751744", borderRadius: 10,
+          background: C.warning+"14", border: `1px solid ${C.warning}44`, borderRadius: 10,
           padding: "12px 16px", display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 20,
         }}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#BA7517" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={C.warning} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }}>
             <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
           </svg>
-          <div style={{ fontSize: 13, color: "#BA7517", lineHeight: 1.65 }}>
+          <div style={{ fontSize: 13, color: C.warning, lineHeight: 1.65 }}>
             <strong>Public IP detected.</strong> Consider running Vigil and this host on a VPN, and restrict port 7777 to Vigil's IP only.
           </div>
         </div>
@@ -72,11 +72,11 @@ export default function Step2Body({
 
       {expired ? (
         <div style={{
-          background: "#e05c5c14", border: "1px solid #e05c5c44", borderRadius: 12,
+          background: C.danger+"14", border: `1px solid ${C.danger}44`, borderRadius: 12,
           padding: "20px 24px", marginBottom: 20,
         }}>
-          <div style={{ fontSize: 16, fontWeight: 700, color: "#e05c5c", marginBottom: 8 }}>Tokens expired</div>
-          <div style={{ fontSize: 14, color: "#e05c5c", lineHeight: 1.65, marginBottom: 16 }}>
+          <div style={{ fontSize: 16, fontWeight: 700, color: C.danger, marginBottom: 8 }}>Tokens expired</div>
+          <div style={{ fontSize: 14, color: C.danger, lineHeight: 1.65, marginBottom: 16 }}>
             The 5-minute window has passed. Generate a fresh pair to continue.
           </div>
           <button className="btn btn-primary" onClick={onGenerateNew}>Generate new tokens</button>
@@ -88,14 +88,14 @@ export default function Step2Body({
             {/* Left: install command */}
             <div>
               <div style={{ fontSize: 14, fontWeight: 700, color: C.text, marginBottom: 6 }}>
-                1 · Run this on <em style={{ fontStyle: "normal", color: C.accent }}>{activeHost.name}</em>
+                1 · Run this on <em style={{ fontStyle: "normal", color:C.accentText }}>{activeHost.name}</em>
               </div>
               <p style={{ margin: "0 0 10px", fontSize: 13, color: C.muted, lineHeight: 1.6 }}>
                 The installer will prompt you for the three tokens on the right.
               </p>
               <div style={{
                 background: C.bg, borderRadius: 10, padding: "12px 48px 12px 16px",
-                fontFamily: "'Space Mono',monospace", fontSize: 13, lineHeight: 1.65,
+                fontFamily: "var(--font-mono)", fontSize: 13, lineHeight: 1.65,
                 border: `1px solid ${C.border}`, position: "relative",
                 wordBreak: "break-all", color: C.text,
               }}>
@@ -111,7 +111,7 @@ export default function Step2Body({
               <div style={{ marginTop: 24 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
                   <span style={{ fontSize: 13, color: C.muted }}>Tokens expire in</span>
-                  <span style={{ fontSize: 13, fontWeight: 700, color: timerColor, fontFamily: "'Space Mono',monospace" }}>
+                  <span style={{ fontSize: 13, fontWeight: 700, color: timerColor, fontFamily: "var(--font-mono)" }}>
                     {mm}:{ss}
                   </span>
                 </div>

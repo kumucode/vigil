@@ -1,5 +1,6 @@
 import React from "react";
 import Step2Body from "../components/Step2Body";
+import Tooltip from "../components/Tooltip";
 import Step3Poll from "../components/Step3Poll";
 import { copyText } from "../services/utils";
 
@@ -25,7 +26,7 @@ function StepBar({ step, C }) {
               fontSize: 17, fontWeight: 700,
               background: (i + 1) < step ? C.accent : C.surface,
               border: `2.5px solid ${(i + 1) <= step ? C.accent : C.border}`,
-              color: (i + 1) < step ? "#fff" : (i + 1) === step ? C.accent : C.muted,
+              color: (i + 1) < step ? C.onAccent : (i + 1) === step ? C.accentText : C.muted,
               transition: "all .35s",
               boxShadow: (i + 1) === step ? `0 0 0 5px ${C.accent}20` : "none",
             }}>
@@ -44,7 +45,7 @@ function StepBar({ step, C }) {
             textAlign: i === 0 ? "left" : i === 3 ? "right" : "center",
             fontSize: 13, lineHeight: 1.4,
             fontWeight: (i + 1) === step ? 700 : 500,
-            color: (i + 1) === step ? C.accent : (i + 1) < step ? C.text : C.muted,
+            color: (i + 1) === step ? C.accentText : (i + 1) < step ? C.text : C.muted,
             transition: "color .25s",
             paddingLeft: i === 0 ? 4 : 0, paddingRight: i === 3 ? 4 : 0,
           }}>{l}</div>
@@ -68,7 +69,7 @@ const CloseBtn = ({ onClick }) => (
 function GuidancePanel({ C }) {
   const item = (icon, text) => (
     <div style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 14 }}>
-      <span style={{ fontSize: 18, flexShrink: 0, lineHeight: 1 }}>{icon}</span>
+      <span style={{ fontSize: 18, flexShrink: 0, lineHeight: 1.3 }} aria-hidden="true">{icon}</span>
       <span style={{ fontSize: 14, color: C.muted, lineHeight: 1.6 }}>{text}</span>
     </div>
   );
@@ -152,12 +153,36 @@ export default function HostWizard({
     </div>
   );
 
-  const fLabel = (text, hint) => (
+  // Info icon — hover reveals an explanatory tooltip next to a field label.
+  const InfoDot = ({ text }) => (
+    <Tooltip text={text} C={C}>
+      <span
+        tabIndex={0}
+        aria-label={text}
+        style={{
+          display: "inline-flex", alignItems: "center", justifyContent: "center",
+          width: 15, height: 15, borderRadius: "50%", marginLeft: 6,
+          border: `1.5px solid ${C.muted}`, color: C.muted,
+          fontSize: 11.5, fontWeight: 700, lineHeight: 1,
+          cursor: "help", flexShrink: 0, verticalAlign: "middle",
+          fontFamily: "var(--font-ui)", userSelect: "none",
+          transition: "color .15s, border-color .15s",
+        }}
+        onMouseEnter={e => { e.currentTarget.style.color = C.accent; e.currentTarget.style.borderColor = C.accent; }}
+        onMouseLeave={e => { e.currentTarget.style.color = C.muted;  e.currentTarget.style.borderColor = C.muted; }}>
+        i
+      </span>
+    </Tooltip>
+  );
+
+  const fLabel = (text, hint, info) => (
     <div style={{ marginBottom: 8 }}>
-      <label style={{ display: "block", fontSize: 15, fontWeight: 700, color: C.text, marginBottom: hint ? 4 : 0 }}>
+      <label style={{ display: "flex", alignItems: "center", fontSize: 15, fontWeight: 700,
+        color: C.text, marginBottom: hint ? 4 : 0, lineHeight: 1.6 }}>
         {text}
+        {info && <InfoDot text={info}/>}
       </label>
-      {hint && <p style={{ margin: 0, fontSize: 13, color: C.muted, lineHeight: 1.55 }}>{hint}</p>}
+      {hint && <p style={{ margin: 0, fontSize: 13, color: C.muted, lineHeight: 1.6 }}>{hint}</p>}
     </div>
   );
 
@@ -191,14 +216,14 @@ export default function HostWizard({
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 14 }}>
                     <div>
-                      {fLabel("IP address")}
+                      {fLabel("IP address", null, 'The LAN address of the machine running the agent, e.g. 192.168.1.101.')}
                       <input className="fi" style={fi} placeholder="192.168.1.101"
                         value={hostForm.ip}
                         onChange={e => setHostForm(f => ({ ...f, ip: e.target.value }))}/>
                     </div>
                     <div>
-                      {fLabel("Port")}
-                      <input className="fi" style={fi} placeholder="7777"
+                      {fLabel("Port", null, 'This is the port the Vigil agent listens on for this host — not the port of any app running on it. Leave it at 7777 unless you changed it during the agent install.')}
+                      <input className="fi" style={fi} placeholder="7777 (agent default)"
                         value={hostForm.port}
                         onChange={e => setHostForm(f => ({ ...f, port: e.target.value }))}/>
                     </div>
@@ -283,7 +308,7 @@ export default function HostWizard({
             {/* ── STEP 3: Verify certificate ───────────────────────────────── */}
             {hostWizardStep === 3 && activeHost && (
               <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-                <Step3Poll activeHost={activeHost} setActiveHost={setActiveHost} api={api}/>
+                <Step3Poll activeHost={activeHost} setActiveHost={setActiveHost} api={api} C={C}/>
 
                 <div style={{ fontSize: 15, color: C.muted, lineHeight: 1.65 }}>
                   Paste the fingerprint shown at the end of the installer on{" "}
@@ -304,7 +329,7 @@ export default function HostWizard({
                         placeholder={"Paste fingerprint here\n\nSHA256:7f:3a:bc:91..."}
                         rows={5}
                         style={{
-                          width: "100%", fontFamily: "'Space Mono',monospace", fontSize: 13,
+                          width: "100%", fontFamily: "var(--font-mono)", fontSize: 13,
                           resize: "none", padding: "12px 14px", borderRadius: 10,
                           border: `1px solid ${C.border}`, background: C.bg,
                           color: C.text, lineHeight: 1.7, boxSizing: "border-box",
@@ -327,14 +352,14 @@ export default function HostWizard({
                           const cleanFp = s => s.replace(/sha256:/i, "").replace(/\s/g, "").toLowerCase();
                           const segs = cleanFp(activeHost.cert_fingerprint).split(":");
                           const ref  = cleanFp(userFingerprint).split(":");
-                          if (!fpCompared) return <span style={{ fontFamily: "'Space Mono',monospace" }}>{activeHost.cert_fingerprint}</span>;
+                          if (!fpCompared) return <span style={{ fontFamily: "var(--font-mono)" }}>{activeHost.cert_fingerprint}</span>;
                           return segs.map((seg, i) => {
                             const match = seg === (ref[i] || "");
                             return <span key={i} style={{
-                              background: match ? "#1D9E7522" : "#e05c5c22",
-                              color: match ? "#1D9E75" : "#e05c5c",
+                              background: match ? C.success+"22" : C.danger+"22",
+                              color: match ? C.success : C.danger,
                               padding: "1px 4px", borderRadius: 3,
-                              fontFamily: "'Space Mono',monospace",
+                              fontFamily: "var(--font-mono)",
                             }}>{(i > 0 ? ":" : "") + seg}</span>;
                           });
                         })() : <span style={{ color: C.muted, fontSize: 14 }}>Waiting for agent to connect…</span>}
@@ -348,9 +373,9 @@ export default function HostWizard({
                   <div style={{
                     padding: "14px 18px", borderRadius: 10, fontSize: 14, fontWeight: 600,
                     display: "flex", alignItems: "center", gap: 10,
-                    background: fpMatch ? "#1D9E7520" : "#e05c5c20",
-                    border: `1px solid ${fpMatch ? "#1D9E7540" : "#e05c5c40"}`,
-                    color: fpMatch ? "#1D9E75" : "#e05c5c",
+                    background: fpMatch ? C.success+"20" : C.danger+"20",
+                    border: `1px solid ${fpMatch ? C.success+"40" : C.danger+"40"}`,
+                    color: fpMatch ? C.success : C.danger,
                   }}>
                     {fpMatch
                       ? <><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg> Fingerprints match — this is your agent. You may save the host.</>
@@ -405,15 +430,15 @@ export default function HostWizard({
                 {/* Success banner */}
                 <div style={{
                   padding: "18px 24px", borderRadius: 14,
-                  background: "rgba(29,158,117,.13)", border: "1px solid rgba(29,158,117,.28)",
+                  background: C.success + "21", border: `1px solid ${C.success}47`,
                   display: "flex", gap: 12, alignItems: "center",
                 }}>
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1D9E75" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={C.success} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
                   <div>
-                    <div style={{ fontSize: 17, fontWeight: 700, color: "#1D9E75", marginBottom: 3 }}>
+                    <div style={{ fontSize: 17, fontWeight: 700, color: C.success, marginBottom: 3 }}>
                       {activeHost.name} connected with mutual TLS
                     </div>
-                    <div style={{ fontSize: 13, color: "#1D9E75", opacity: .85 }}>
+                    <div style={{ fontSize: 13, color: C.success, opacity: .85 }}>
                       All traffic between Vigil and this host is now encrypted and authenticated.
                     </div>
                   </div>
@@ -422,12 +447,12 @@ export default function HostWizard({
                 {/* Next steps */}
                 {card(
                   <>
-                    <div style={{ fontSize: 15, fontWeight: 700, color: C.accent, textTransform: "uppercase", letterSpacing: ".5px", marginBottom: 16 }}>
+                    <div style={{ fontSize: 15, fontWeight: 700, color:C.accentText, textTransform: "uppercase", letterSpacing: ".5px", marginBottom: 16 }}>
                       What to do next
                     </div>
                     {[
                       ["Find an app card", "e.g. Bookstack, Jellyfin, or any service on " + activeHost.name],
-                      ['Click "Edit this card"', "Opens the card editor"],
+                      ['Open ⋯ → "Customise"', "Opens the card editor"],
                       ["Set Remote host → " + activeHost.name, "Links the card to this host"],
                       ["Set Install path", "e.g. /home/bookstack/"],
                       ["Set Service name", "e.g. bookstack (must match the compose service key)"],
@@ -439,7 +464,7 @@ export default function HostWizard({
                       }}>
                         <div style={{
                           width: 26, height: 26, borderRadius: "50%", flexShrink: 0,
-                          background: C.accent + "22", color: C.accent,
+                          background: C.accent + "22", color:C.accentText,
                           display: "flex", alignItems: "center", justifyContent: "center",
                           fontSize: 13, fontWeight: 700,
                         }}>{i + 1}</div>
@@ -475,12 +500,12 @@ export default function HostWizard({
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 14 }}>
                 <div>
-                  {fLabel("IP address")}
+                  {fLabel("IP address", null, 'The LAN address of the machine running the agent, e.g. 192.168.1.101.')}
                   <input className="fi" style={fi} value={hostForm.ip}
                     onChange={e => setHostForm(f => ({ ...f, ip: e.target.value }))}/>
                 </div>
                 <div>
-                  {fLabel("Port")}
+                  {fLabel("Port", null, 'This is the port the Vigil agent listens on for this host — not the port of any app running on it. Leave it at 7777 unless you changed it during the agent install.')}
                   <input className="fi" style={fi} value={hostForm.port}
                     onChange={e => setHostForm(f => ({ ...f, port: e.target.value }))}/>
                 </div>
@@ -522,7 +547,7 @@ export default function HostWizard({
             <div style={{
               background: C.card, borderRadius: 10, padding: "14px 18px",
               border: `1px solid ${C.accent}44`, marginBottom: 18,
-              fontFamily: "'Space Mono',monospace", fontSize: 13,
+              fontFamily: "var(--font-mono)", fontSize: 13,
               wordBreak: "break-all", color: C.text, lineHeight: 1.7,
             }}>{newToken}</div>
             <div style={{
@@ -531,17 +556,17 @@ export default function HostWizard({
               border: `1px solid ${C.border}`,
             }}>
               On the agent host, run:<br/>
-              <code style={{ fontFamily: "'Space Mono',monospace", color: C.text }}>
+              <code style={{ fontFamily: "var(--font-mono)", color: C.text }}>
                 nano /etc/vigil-agent/config.yml
               </code>
               <br/>Then restart:{" "}
-              <code style={{ fontFamily: "'Space Mono',monospace", color: C.text }}>
+              <code style={{ fontFamily: "var(--font-mono)", color: C.text }}>
                 systemctl restart vigil-agent
               </code>
             </div>
             <div className="ma">
               <button className="btn btn-secondary"
-                style={{ color: copiedToken ? "#1D9E75" : undefined, borderColor: copiedToken ? "#1D9E75" : undefined }}
+                style={{ color: copiedToken ? C.success : undefined, borderColor: copiedToken ? C.success : undefined }}
                 onClick={() => { copyText(newToken); setCopiedToken(true); setTimeout(() => setCopiedToken(false), 2000); }}>
                 {copiedToken ? "✓ Copied!" : "Copy token"}
               </button>

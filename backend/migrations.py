@@ -407,13 +407,39 @@ def migration_19(conn, insp):
     log.info("  [v19] hosts.token_hash made nullable (table rebuild)")
 
 
+# SHA-256 of the JPEG copy of the official logo that v2.x seeded into
+# settings.app_logo on every install (formerly backend/_default_logo.py).
+_LEGACY_DEFAULT_LOGO_SHA256 = "29b5db2413a932b7ee7cbd4d26eed536226fac3456ef1694a08b74506fc42a6a"
+
+
+def migration_20(conn, insp):
+    """
+    v3.0 — the official logo ships with the frontend instead of the database.
+
+    v2.x stored a JPEG copy of the logo (black background, removed in the
+    browser by a darkness threshold, which left rough edges) as the app_logo
+    of every install, re-seeding it on every boot. The frontend now ships the
+    same logo as a clean transparent PNG (src/assets/vigil-logo.png) and uses
+    it whenever app_logo is empty. Clear the stored copy only where it is
+    byte-identical to that seed — a logo the user uploaded is never touched.
+    """
+
+    import hashlib
+    if not _table_exists(insp, "settings"):
+        return
+    row = conn.execute(sa.text("SELECT value FROM settings WHERE key='app_logo'")).fetchone()
+    if row and row[0] and hashlib.sha256(row[0].encode()).hexdigest() == _LEGACY_DEFAULT_LOGO_SHA256:
+        conn.execute(sa.text("UPDATE settings SET value='' WHERE key='app_logo'"))
+        log.info("  [v20] cleared the seeded JPEG logo — the bundled official logo is used")
+
+
 MIGRATIONS     = {1:  migration_1,  2:  migration_2,  3:  migration_3,
                   4:  migration_4,  5:  migration_5,  6:  migration_6,
                   7:  migration_7,  8:  migration_8,  9:  migration_9,
                   10: migration_10, 11: migration_11, 12: migration_12,
                   13: migration_13, 14: migration_14, 15: migration_15,
                   16: migration_16, 17: migration_17, 18: migration_18,
-                  19: migration_19}
+                  19: migration_19, 20: migration_20}
 LATEST_VERSION = max(MIGRATIONS.keys())
 
 

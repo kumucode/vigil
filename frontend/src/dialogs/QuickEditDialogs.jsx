@@ -1,4 +1,5 @@
 import React from "react";
+import PathCheck from "../components/PathCheck";
 
 // ── QuickEditDialogs ────────────────────────────────────────────────────────
 // Two lightweight, card-menu-triggered modals:
@@ -79,7 +80,7 @@ export default function QuickEditDialogs({
             <div className="modal-header">
               <div className="mt" style={{
                 fontSize:Math.max(13, Math.min(18, Math.floor(420/(`Install Path — ${quickPathApp.name}`.length*0.62))))+"px",
-                overflow:"hidden",textOverflow:"ellipsis"}}>
+                overflow:"hidden",textOverflow:"ellipsis",lineHeight:1.5,paddingBottom:".18em"}}>
                 Install Path — {quickPathApp.name}
               </div>
               <button className="modal-close" onClick={()=>setQuickPathApp(null)} title="Close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="1" y1="1" x2="13" y2="13"/><line x1="13" y1="1" x2="1" y2="13"/></svg></button>
@@ -100,7 +101,9 @@ export default function QuickEditDialogs({
                   onKeyDown={e=>{ if(e.key==="Enter") saveQuickPath(); if(e.key==="Escape") setQuickPathApp(null); }}
                   style={{width:150,flexShrink:0}}/>
               </div>
-              <p className="fh">Left: filesystem path on your host. Right: Proxmox LXC/VM ID or any label.</p>
+              <p className="fh">Left: the folder that <strong>contains</strong> docker-compose.yml on your host (not the app's data/config folder). Right: Proxmox LXC/VM ID or any label.</p>
+              <PathCheck api={api} hostId={quickPathApp.host_id} path={quickPathVal.install_path} C={C}
+                onPick={folder=>setQuickPathVal(v=>({...v,install_path:folder}))}/>
             </div>
             <div className="ma">
               <button className="btn btn-secondary" onClick={()=>setQuickPathApp(null)}>Exit</button>

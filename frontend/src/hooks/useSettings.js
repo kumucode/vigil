@@ -1,8 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { stripBlackBackground } from "../services/utils";
 
-const DEFAULT_LOGO_FALLBACK = ""; // App will fall back to LogoSVG when empty
-
 export function useSettings(api, toast) {
   // ── Settings object ────────────────────────────────────────────────────────
   const [settings, setSettings] = useState({
@@ -18,8 +16,9 @@ export function useSettings(api, toast) {
     check_interval_hours: "6",
     custom_css: "",
     app_name: "Vigil",
-    app_logo: DEFAULT_LOGO_FALLBACK,
-    app_accent: "#A0A0B8",
+    app_logo: "",
+    app_accent: "",
+    theme_preset: "",
     notify_template: "",
     scan_summary_notify: "off",
   });
@@ -41,6 +40,10 @@ export function useSettings(api, toast) {
       setTelegramSet(d.telegram_token_set === true);
       setSettings((s) => ({
         ...s,
+        delivery_status: d.delivery_status || {},
+        auto_update_enabled: d.auto_update_enabled || 'false',
+        auto_update_dry_run: d.auto_update_dry_run || 'true',
+        auto_update_max_per_run: d.auto_update_max_per_run || '3',
         telegram_chat_id: d.telegram_chat_id || "",
         webhook_url: d.webhook_url || "",
         digest_mode: d.digest_mode || "immediate",
@@ -53,13 +56,20 @@ export function useSettings(api, toast) {
         custom_css: d.custom_css || "",
         app_name: d.app_name || "Vigil",
         app_logo: d.app_logo || "",
-        app_accent: d.app_accent || "#A0A0B8",
+        app_accent: d.app_accent || "",
+        theme_preset: d.theme_preset || "",
+        // These two were missing here before v3.0, so the form always showed
+        // the defaults and every "Save changes" silently reset the stored
+        // message template and summary toggle.
+        notify_template: d.notify_template || "",
+        scan_summary_notify: d.scan_summary_notify || "off",
       }));
-      // Return branding values for the composition root
+      // Return branding + theme for the composition root
       return {
         appName: d.app_name || "Vigil",
         rawLogo: d.app_logo || "",
-        appAccent: d.app_accent || "#A0A0B8",
+        appAccent: d.app_accent || "",
+        themePreset: d.theme_preset || "",
       };
     } catch (_) {}
   }, [api]);
@@ -76,11 +86,13 @@ export function useSettings(api, toast) {
   }, [settings.custom_css]);
 
   // ── Save ──────────────────────────────────────────────────────────────────
-  const saveSettings = useCallback(async () => {
+  const saveSettings = useCallback(async (overrides = {}) => {
     if (!api) return;
     try {
-      const payload = { ...settings };
+      const payload = { ...settings, ...overrides };
       if (!payload.telegram_token) delete payload.telegram_token;
+      // Read-only diagnostic from the server — never write it back.
+      delete payload.delivery_status;
       await api("/settings", { method: "POST", body: JSON.stringify(payload) });
       if (settings.telegram_token) setTelegramSet(true);
       setSettings((s) => ({ ...s, telegram_token: "" }));
@@ -97,7 +109,6 @@ export function useSettings(api, toast) {
       return {
         appName: settings.app_name || "Vigil",
         strippedLogo,
-        appAccent: settings.app_accent || "#A0A0B8",
       };
     } catch (e) {
       if (toast) toast(e.message || "Failed", "error");

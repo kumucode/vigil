@@ -17,11 +17,11 @@ export default function HistoryDialog({ open, onClose, activeApp, history, C }) 
           ?<p style={{color:C.muted,fontSize:13}}>No history yet. Recorded as the scheduler detects version changes.</p>
           :<div style={{maxHeight:340,overflowY:"auto"}}>
             {history.map((h,i)=>{
-              const bc={major:"#e05c5c",minor:"#e0c43c",patch:"#3ce08c",unknown:C.muted};
+              const bc={major:C.danger,minor:C.warning,patch:C.success,unknown:C.muted};
               return(<div className="hist-row" key={i}>
-                <div style={{fontFamily:"'Space Mono',monospace",fontSize:13,fontWeight:700,minWidth:90}}>{h.version}</div>
+                <div style={{fontFamily:"var(--font-mono)",fontSize:13,fontWeight:700,minWidth:90}}>{h.version}</div>
                 <span className="hist-bump" style={{background:(bc[h.bump_type]||C.muted)+"22",color:bc[h.bump_type]||C.muted}}>{h.bump_type}</span>
-                <div style={{fontSize:11,color:C.muted,marginLeft:"auto"}}>{h.detected_at}</div>
+                <div style={{fontSize:13,color:C.muted,marginLeft:"auto"}}>{h.detected_at}</div>
               </div>);
             })}
           </div>}

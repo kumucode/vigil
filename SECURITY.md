@@ -142,23 +142,25 @@ The login rate limiter is in-process Python memory. Restarting the Vigil contain
 
 ## What the agent can and cannot do
 
-The agent is a small Python HTTP server (~300 lines). Here is the complete list of what it is capable of:
+The agent is a small Python HTTP server (about 950 lines, standard library plus PyYAML). Here is the complete list of what it is capable of:
 
 **Can do:**
-- Read `docker-compose.yml` from any directory under `allowed_base`
-- Write a validated new `docker-compose.yml` to any directory under `allowed_base`
+- Read the compose file (`docker-compose.yml/.yaml`, `compose.yml/.yaml`) of any directory under `allowed_base` (one folder or a comma-separated list)
+- Write a validated new compose file to any directory under `allowed_base`
+- Report, without changing anything (`/check`), whether it could do the above in a folder — and look for compose files near it to suggest the right folder
 - Run `docker compose up -d [service]` to restart a specific service or all services
 - Create timestamped backups before every write
-- Restore a previous backup
+- Restore a previous backup — only files the agent itself created in that folder's `.vigil-backups`
 
 **Cannot do:**
 - Execute arbitrary shell commands
 - Read or write files outside `allowed_base`
+- Modify its own code, configuration or certificates (they are owned by root; the agent user can only read them)
 - Access anything beyond what `docker compose` needs
 - Communicate with anything other than the Vigil instance holding its token
 - Persist any state of its own — it is fully stateless between requests
 
-If you want to verify this yourself: the entire agent is `agent/vigil-agent.py`. It's around 300 lines of straightforward Python with no external dependencies beyond PyYAML. You can read the whole thing in ten minutes.
+If you want to verify this yourself: the entire agent is `agent/vigil-agent.py`. It is plain Python with no external dependencies beyond PyYAML; most of it is error reporting. `agent/vigil-setup.sh` (the helper that grants folder access, run by you as root) is the other file to read.
 
 ---
 
@@ -221,6 +223,10 @@ We will acknowledge within 48 hours and aim to release a fix within 14 days for 
 
 | Version | Change |
 |---|---|
+| v3.0.1 | Agent code, config and certificates are root-owned — a compromised agent can no longer rewrite its own script or token file |
+| v3.0.1 | Folder access is granted with narrow ACLs (not by taking ownership); every change is recorded and reverted by the uninstaller |
+| v3.0.1 | `/revert` only restores backups the agent created in that folder's `.vigil-backups` — a backup path can no longer be used to copy an arbitrary file over a compose file |
+| v3.0.1 | Config and key files are created private (umask 077); secrets reach the certificate decryptor through the environment, not the command line |
 | v2.3 | Mutual TLS for all Vigil ↔ agent communication — Private CA model, both sides authenticate |
 | v2.3 | Private CA generated on first Vigil start — CA private key never leaves the data volume |
 | v2.3 | Per-agent certificates issued and signed by Vigil's CA — 2048-bit RSA, 10-year lifetime |

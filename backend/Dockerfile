@@ -18,6 +18,7 @@ RUN mkdir -p /app/agent
 COPY agent/install.sh /app/agent/install.sh
 COPY agent/uninstall.sh /app/agent/uninstall.sh
 COPY agent/vigil-agent.py /app/agent/vigil-agent.py
+COPY agent/vigil-setup.sh /app/agent/vigil-setup.sh
 
 # Create the data dir and a dedicated non-root user
 RUN mkdir -p /data \

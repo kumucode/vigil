@@ -9,7 +9,7 @@ Exports:
 
 import logging
 
-from models import Category, Settings, TrackedApp, db
+from models import Category, TrackedApp, db
 
 log = logging.getLogger(__name__)
 
@@ -112,12 +112,9 @@ def ensure_default_categories() -> None:
                 keywords=",".join(BUILTIN_KEYWORDS.get(key, [])),
             ))
 
-    # Seed default app logo (squirrel mascot) if not already set
-    if not Settings.get("app_logo"):
-        # Inline the default PNG logo (same as before — kept in one place)
-        from _default_logo import DEFAULT_LOGO_B64
-        Settings.set("app_logo", DEFAULT_LOGO_B64)
-
+    # No logo is seeded: an empty app_logo means "use the bundled official logo"
+    # (frontend/src/components/BrandLogo.jsx). v2.x seeded a JPEG here on every
+    # boot — see migrations.migration_20.
     db.session.commit()
 
 

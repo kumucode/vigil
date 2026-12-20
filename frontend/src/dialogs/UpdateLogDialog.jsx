@@ -17,7 +17,7 @@ export default function UpdateLogDialog({
           <div className="ov" onClick={e=>e.target===e.currentTarget&&setLogModal(null)}>
             <div className="modal" style={{maxWidth:560}}>
               <div className="modal-header">
-                <div className="mt" style={{fontSize:15,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+                <div className="mt" style={{fontSize:15,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",lineHeight:1.5,paddingBottom:".18em"}}>
                   Update history — {logModal.name}
                 </div>
                 <button className="modal-close" onClick={()=>setLogModal(null)} title="Close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="1" y1="1" x2="13" y2="13"/><line x1="13" y1="1" x2="1" y2="13"/></svg></button>
@@ -30,27 +30,27 @@ export default function UpdateLogDialog({
                     <div key={entry.id} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 0",
                       borderBottom:`1px solid ${C.border}`}}>
                       <span style={{width:8,height:8,borderRadius:"50%",flexShrink:0,
-                        background:entry.status==="success"?(C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E":entry.status==="failed"?(C.statusMap&&C.statusMap.error.fg)||"#e05c5c":("#e0c43c")}}/>
+                        background:entry.status==="success"?C.success:entry.status==="failed"?C.danger:(C.warning)}}/>
                       <div style={{flex:1,minWidth:0}}>
                         <div style={{fontSize:13}}>
                           {entry.from_version} → <strong>{entry.to_version}</strong>
-                          <span style={{fontSize:10,marginLeft:7,padding:"1px 6px",borderRadius:10,
-                            background:entry.action==="revert"?"#FAEEDA":"#E6F1FB",
-                            color:entry.action==="revert"?"#854F0B":"#185FA5"}}>
+                          <span style={{fontSize:11.5,marginLeft:7,padding:"1px 6px",borderRadius:10,
+                            background:(entry.action==="revert"?C.warning:C.info)+"22",
+                            color:entry.action==="revert"?C.warning:C.info,fontWeight:600}}>
                             {entry.action}
                           </span>
                         </div>
-                        <div style={{fontSize:11,color:C.muted}}>{entry.timestamp?.slice(0,16).replace("T"," ")} · {entry.triggered_by}</div>
-                        {entry.error_message && <div style={{fontSize:11,color:(C.statusMap&&C.statusMap.error.fg)||"#e05c5c",marginTop:2}}>{entry.error_message}</div>}
+                        <div style={{fontSize:13,color:C.muted}}>{entry.timestamp?.slice(0,16).replace("T"," ")} · {entry.triggered_by}</div>
+                        {entry.error_message && <div style={{fontSize:12,color:C.danger,marginTop:2}}>{entry.error_message}</div>}
                       </div>
                       <div style={{display:"flex",gap:5}}>
-                        <span style={{fontSize:10,padding:"2px 7px",borderRadius:10,fontWeight:600,
-                          background:entry.status==="success"?((C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E")+"22":entry.status==="failed"?((C.statusMap&&C.statusMap.error.fg)||"#e05c5c")+"22":"#BA751722",
-                          color:entry.status==="success"?(C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E":entry.status==="failed"?(C.statusMap&&C.statusMap.error.fg)||"#e05c5c":("#e0c43c")}}>
+                        <span style={{fontSize:11.5,padding:"2px 7px",borderRadius:10,fontWeight:600,
+                          background:entry.status==="success"?(C.success)+"22":entry.status==="failed"?(C.danger)+"22":C.warning+"22",
+                          color:entry.status==="success"?C.success:entry.status==="failed"?C.danger:(C.warning)}}>
                           {entry.status}
                         </span>
                         {entry.status==="success" && entry.backup_path && entry.action!=="revert" && (
-                          <button className="btn btn-g btn-sm" style={{fontSize:10,color:(C.statusMap&&C.statusMap.error.fg)||"#e05c5c",borderColor:((C.statusMap&&C.statusMap.error.fg)||"#e05c5c")+"44"}}
+                          <button className="btn btn-g btn-sm" style={{fontSize:11.5,color:C.danger,borderColor:(C.danger)+"44"}}
                             onClick={()=>setRevertModal(entry)}>
                             Revert
                           </button>
@@ -64,7 +64,7 @@ export default function UpdateLogDialog({
                 <button className="btn btn-g btn-cancel" onClick={()=>setLogModal(null)}>Close</button>
                 {updateLogs.length > 0 && (
                   <button className="btn btn-g btn-sm"
-                    style={{color:(C.statusMap&&C.statusMap.error.fg)||"#e05c5c",borderColor:((C.statusMap&&C.statusMap.error.fg)||"#e05c5c")+"44",fontSize:12}}
+                    style={{color:C.danger,borderColor:(C.danger)+"44",fontSize:12}}
                     onClick={async()=>{
                       if(!confirm(`Clear all update history for ${logModal.name}? This cannot be undone.`)) return;
                       await api(`/apps/${logModal.id}/logs`,{method:"DELETE"});
@@ -91,17 +91,17 @@ export default function UpdateLogDialog({
               <div style={{fontSize:13,color:C.muted,marginBottom:14}}>
                 This will restore the compose file from {revertModal.timestamp?.slice(0,16).replace("T"," ")} and restart the service.
               </div>
-              <div style={{background:C.bg,borderRadius:8,padding:"10px 12px",marginBottom:14,fontFamily:"'Space Mono',monospace",fontSize:12}}>
-                <div style={{color:(C.statusMap&&C.statusMap.error.fg)||"#e05c5c",background:"#e05c5c11",padding:"2px 6px",borderRadius:3,marginBottom:3}}>
+              <div style={{background:C.bg,borderRadius:8,padding:"10px 12px",marginBottom:14,fontFamily:"var(--font-mono)",fontSize:12}}>
+                <div style={{color:C.danger,background:C.danger+"11",padding:"2px 6px",borderRadius:3,marginBottom:3}}>
                   − image: ...:{revertModal.to_version}
                 </div>
-                <div style={{color:(C.statusMap&&C.statusMap["up-to-date"].fg)||"#22C55E",background:"#1D9E7511",padding:"2px 6px",borderRadius:3}}>
+                <div style={{color:C.success,background:C.success+"11",padding:"2px 6px",borderRadius:3}}>
                   + image: ...:{revertModal.from_version}
                 </div>
               </div>
               <div className="ma">
                 <button className="btn btn-g btn-cancel" onClick={()=>setRevertModal(null)}>Cancel</button>
-                <button className="btn btn-p btn-save" style={{background:"#A32D2D",borderColor:"#A32D2D"}}
+                <button className="btn btn-p btn-save" style={{background:C.danger,borderColor:C.danger}}
                   onClick={async()=>{
                     try {
                       const r = await api(`/apps/${logModal.id}/revert/${revertModal.id}`,{method:"POST"});

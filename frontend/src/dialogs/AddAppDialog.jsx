@@ -23,7 +23,7 @@ export default function AddAppDialog({
           <label className="fl">Image String</label>
           <input className="fi" placeholder="e.g. ghcr.io/advplyr/audiobookshelf:2.7.1"
             value={imageInput} onChange={e=>handleInput(e.target.value)} autoFocus/>
-          <p className="fh" style={{marginTop:5}}>Tip: use <code style={{fontFamily:"'Space Mono',monospace",background:"#0e0e1a",padding:"1px 5px",borderRadius:4,fontSize:10}}>custom</code> as the version to mark locally built images as Pinned.</p>
+          <p className="fh" style={{marginTop:5}}>Tip: use <code className="code-chip">custom</code> as the version to mark locally built images as Pinned.</p>
         </div>
         {parsed && (
           <div className="prev">
@@ -37,12 +37,12 @@ export default function AddAppDialog({
               <div style={{marginTop:10,display:"flex",alignItems:"center",gap:10}}>
                 <span className="pk">Icon</span>
                 <AppIcon name={parsed.name} image={parsed.image||""} customIcon={null} iconData={null} catColor={getCatColor(autoCategory(parsed.image))} size={28}/>
-                <span style={{fontSize:11,color:C.muted}}>Auto-detected from CDN</span>
+                <span style={{fontSize:13,color:C.muted}}>Auto-detected from CDN</span>
               </div>
             )}
             <div style={{marginTop:8,display:"flex",alignItems:"center",gap:8}}>
               <span className="pk">Channel</span>
-              <span style={{fontSize:11,color:C.muted}}>
+              <span style={{fontSize:13,color:C.muted}}>
                 {parsed.image.startsWith("ghcr.io/")?"GitHub Releases → Docker Hub fallback":
                  parsed.image.startsWith("registry.gitlab.com/")?"GitLab Releases":
                  parsed.image.startsWith("quay.io/")?"Quay.io tags":

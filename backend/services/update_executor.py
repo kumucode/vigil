@@ -20,13 +20,67 @@ The HTTP layer in routes/hosts.py translates these into HTTP responses.
 
 import logging
 import re
+import time
 
 from utils import now_str
 from models import TrackedApp, Host, UpdateLog, db
-from services.agent_client import agent_request
+from services.agent_client import agent_request, explain_read_error, explain_write_error
 from services.notifications import notify_action
 
 log = logging.getLogger(__name__)
+
+
+# ── Lost-response verification ────────────────────────────────────────────────
+
+def _verify_deployed_version(host, token, entry, expected_version,
+                             attempts: int = 6, delay: int = 10):
+    """
+    Determine whether an update actually applied after the agent connection
+    dropped mid-restart.
+
+    A dropped socket tells us nothing about the outcome — `docker compose up -d`
+    is often still running, or already finished, on the remote host. Rather than
+    guessing, read the compose file back from the agent and look at the tag that
+    is actually written there.
+
+    Retries because the agent is usually unreachable for a few seconds while
+    compose is still bringing the service up.
+
+    Returns:
+        True   — the compose file shows `expected_version` (update landed)
+        False  — reachable, but the tag is unchanged (update did not land)
+        None   — could not reach the agent at all; outcome unknown
+    """
+    pattern = re.compile(
+        r"image\s*:\s*" + re.escape(entry.image) + r":([\w.\-]+)",
+        re.IGNORECASE,
+    )
+    reached = False
+
+    for i in range(attempts):
+        time.sleep(delay)
+        try:
+            resp = agent_request(host, "/read", token, {"path": entry.install_path})
+            reached = True
+            content = resp.get("content", "")
+            m = pattern.search(content)
+            if m:
+                found = m.group(1)
+                log.info("[VERIFY] attempt %d/%d — compose shows %s:%s (want %s)",
+                         i + 1, attempts, entry.image, found, expected_version)
+                if found == expected_version:
+                    return True
+            else:
+                log.warning("[VERIFY] attempt %d/%d — image %s not found in compose",
+                            i + 1, attempts, entry.image)
+        except Exception as exc:                      # noqa: BLE001
+            # Agent still restarting / unreachable — keep trying.
+            log.info("[VERIFY] attempt %d/%d — agent not reachable yet (%s)",
+                     i + 1, attempts, exc)
+
+    # Reached the agent but never saw the new tag → the write did not apply.
+    # Never reached it → we genuinely do not know.
+    return False if reached else None
 
 
 # ── Update log ────────────────────────────────────────────────────────────────
@@ -67,6 +121,7 @@ def execute_update(
     host: Host,
     token: str,
     triggered_by: str = "user",
+    notify: bool = True,
 ) -> dict:
     """
     Execute a compose update via the remote agent.
@@ -97,20 +152,7 @@ def execute_update(
         read_resp = agent_request(host, "/read", token, {"path": entry.install_path})
         log.info("[COMPOSE] Read compose OK: %d bytes", len(read_resp.get("content","")))
     except RuntimeError as e:
-        err_msg = str(e)
-        # Translate generic messages into actionable ones
-        if "timed out" in err_msg.lower() or "TIMEOUT" in err_msg:
-            user_msg = f"Agent unreachable — connection timed out reading compose file from '{host.name}'. Check the agent is online."
-        elif "connection refused" in err_msg.lower():
-            user_msg = f"Agent offline — could not connect to '{host.name}' ({host.ip}:{host.port})."
-        elif "compose file not found" in err_msg.lower() or "no such file" in err_msg.lower():
-            user_msg = f"Compose file not found at '{entry.install_path}' on '{host.name}'. Check the install path."
-        elif "permission denied" in err_msg.lower():
-            user_msg = f"Permission denied reading compose file on '{host.name}'. Check file ownership."
-        elif "token" in err_msg.lower() or "401" in err_msg or "403" in err_msg:
-            user_msg = f"Agent token invalid or expired — regenerate the token for '{host.name}' in Settings → Agents."
-        else:
-            user_msg = f"Could not read compose file from '{host.name}': {err_msg}"
+        user_msg = explain_read_error(e, host, entry)
         log.error("[UPDATE] Read failed: %s", user_msg)
         raise RuntimeError(user_msg)
 
@@ -144,22 +186,69 @@ def execute_update(
         })
     except RuntimeError as e:
         err_msg = str(e)
-        if "permission denied" in err_msg.lower() or "docker" in err_msg.lower():
-            user_msg = f"Docker permission denied on '{host.name}'. Run: sudo usermod -aG docker vigil-agent"
-        elif "compose" in err_msg.lower() and "not found" in err_msg.lower():
-            user_msg = f"docker compose binary not found on '{host.name}'. Install Docker Compose on the remote host."
-        elif "TIMEOUT" in err_msg or "timed out" in err_msg.lower():
-            user_msg = f"Update timed out on '{host.name}'. Docker Compose may still be running — check agent logs before retrying."
+        low     = err_msg.lower()
+
+        # ── Lost-response recovery ────────────────────────────────────────
+        # "Remote end closed connection without response" / connection reset
+        # means we never received the reply — NOT that the update failed.
+        # `docker compose up -d` is frequently still running (or already
+        # finished) on the remote host when the socket drops. Reporting a
+        # hard failure here is wrong and causes users to retry an update
+        # that already succeeded.
+        #
+        # Instead: wait for compose to settle, then read the compose file
+        # back from the agent and check which tag is actually deployed.
+        if ("remote end closed" in low or "connection reset" in low
+                or "without response" in low or "bad status line" in low):
+            log.warning(
+                "[COMPOSE] Lost the response from '%s' — verifying whether the "
+                "update actually landed before reporting failure.", host.name
+            )
+            verified = _verify_deployed_version(
+                host, token, entry, new_version, attempts=6, delay=10
+            )
+            if verified is True:
+                log.info("[COMPOSE] Verified: '%s' is running %s — treating as success.",
+                         entry.name, new_version)
+                # Fall through as a successful write with no backup path;
+                # the agent created its own backup during the write.
+                write_resp = {"backup_path": "", "recovered": True}
+            elif verified is False:
+                user_msg = (
+                    f"Connection to '{host.name}' dropped during the restart and the "
+                    f"compose file still shows {old_version}. The update did not apply. "
+                    f"Check the agent logs (journalctl -u vigil-agent) and retry."
+                )
+                log.error("[COMPOSE] %s", user_msg)
+                _log_update(app_id, old_version, new_version, "failed", triggered_by, user_msg)
+                if notify:
+                    notify_action(
+                        app_name=entry.name, action="update",
+                        from_ver=old_version, to_ver=new_version,
+                        status="failed", host_name=host.name, error=user_msg,
+                    )
+                raise RuntimeError(user_msg)
+            else:
+                # Could not reach the agent to verify either way.
+                user_msg = (
+                    f"Lost connection to '{host.name}' during the restart and could not "
+                    f"reach the agent to confirm the result. The update may still have "
+                    f"applied — check the host with: docker compose ps"
+                )
+                log.error("[COMPOSE] %s", user_msg)
+                _log_update(app_id, old_version, new_version, "unknown", triggered_by, user_msg)
+                raise RuntimeError(user_msg)
         else:
-            user_msg = f"Compose restart failed on '{host.name}': {err_msg}"
-        log.error("[COMPOSE] Write/restart failed: %s", user_msg)
-        _log_update(app_id, old_version, new_version, "failed", triggered_by, user_msg)
-        notify_action(
-            app_name=entry.name, action="update",
-            from_ver=old_version, to_ver=new_version,
-            status="failed", host_name=host.name, error=user_msg,
-        )
-        raise RuntimeError(user_msg)
+            user_msg = explain_write_error(e, host)
+            log.error("[COMPOSE] Write/restart failed: %s", user_msg)
+            _log_update(app_id, old_version, new_version, "failed", triggered_by, user_msg)
+            if notify:
+                notify_action(
+                    app_name=entry.name, action="update",
+                    from_ver=old_version, to_ver=new_version,
+                    status="failed", host_name=host.name, error=user_msg,
+                )
+            raise RuntimeError(user_msg)
 
     backup_path = write_resp.get("backup_path", "")
 
@@ -180,11 +269,12 @@ def execute_update(
     db.session.commit()
 
     # ── Step 7: notification ──────────────────────────────────────────────────
-    notify_action(
-        app_name=entry.name, action="update",
-        from_ver=old_version, to_ver=new_version,
-        status="success", host_name=host.name,
-    )
+    if notify:
+        notify_action(
+            app_name=entry.name, action="update",
+            from_ver=old_version, to_ver=new_version,
+            status="success", host_name=host.name,
+        )
 
     return {"status": "updated", "from": old_version, "to": new_version}
 

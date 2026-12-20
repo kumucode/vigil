@@ -11,7 +11,6 @@ Key files (in DATA_DIR):
   vigil-ca.crt   — CA certificate   (644, sent to agents during provisioning)
 """
 
-import hashlib
 import logging
 import os
 from datetime import datetime, timezone, timedelta

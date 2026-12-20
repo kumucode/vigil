@@ -11,11 +11,10 @@ Owns:
   - Scan summary dispatch      (send_scan_summary)
 
 Extracted from scheduler.py in v2.5.
-All callers updated to import from here; scheduler.py re-exports public names
-for one release cycle to maintain backward compatibility with any external tooling.
 """
 
 import logging
+import re
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -40,41 +39,104 @@ DEFAULT_DIGEST_TEMPLATE = (
 )
 
 
+_VAR_RE = re.compile(r"\{(\w+)\}")
+
+
+def _fill(tmpl: str, values: dict) -> str:
+    """
+    Substitute {variable} placeholders, leaving anything else untouched.
+
+    str.format() was used here before v3.0. It raised on any stray brace
+    (KeyError for "{foo}", IndexError for "{}", ValueError for a lone "{"),
+    which either threw the user's whole template away in favour of the default
+    or — for IndexError, which was not caught — aborted the notification run.
+    Unknown placeholders now simply stay as written, matching the live preview
+    in Settings. "{{" and "}}" still produce literal braces.
+    """
+    out = _VAR_RE.sub(lambda m: str(values[m.group(1)]) if m.group(1) in values else m.group(0), tmpl)
+    return out.replace("{{", "{").replace("}}", "}")
+
+
 def _render_template(tmpl: str, r: dict) -> str:
-    """Substitute notification template variables. Falls back gracefully on KeyError."""
-    try:
-        return tmpl.format(
-            name=r.get('name', ''),
-            image=r.get('image', ''),
-            version=r.get('version', ''),
-            latest=r.get('latest', ''),
-            bump_type=r.get('bump_type', ''),
-            channel=CH_LABELS.get(r.get('channel', ''), 'Registry'),
-        )
-    except (KeyError, ValueError):
-        return DEFAULT_NOTIFY_TEMPLATE.format(
-            name=r.get('name', ''), image=r.get('image', ''),
-            version=r.get('version', ''), latest=r.get('latest', ''),
-            bump_type=r.get('bump_type', ''),
-            channel=CH_LABELS.get(r.get('channel', ''), 'Registry'),
-        )
+    """Render an immediate-notification template for one check result."""
+    return _fill(tmpl or DEFAULT_NOTIFY_TEMPLATE, {
+        "name":      r.get("name", ""),
+        "image":     r.get("image", ""),
+        "version":   r.get("version", ""),
+        "latest":    r.get("latest", ""),
+        "bump_type": r.get("bump_type", ""),
+        "channel":   CH_LABELS.get(r.get("channel", ""), "Registry"),
+    })
 
 
 # ── Delivery primitives ───────────────────────────────────────────────────────
 
+# ── Delivery health (RISK-25) ─────────────────────────────────────────────────
+#
+# Send failures were caught and logged, then forgotten. A revoked Telegram
+# token or a dead webhook meant notifications silently stopped with nothing in
+# the UI to indicate it. We keep the outcome of the most recent attempt per
+# channel so Settings can show it. In-memory by design: it is repopulated on
+# the next scan and never blocks a send.
+
+_DELIVERY: dict[str, dict] = {}
+
+
+def _record_delivery(channel: str, ok: bool, error: str | None = None) -> None:
+    _DELIVERY[channel] = {
+        "ok":      ok,
+        "error":   (error or "")[:300] or None,
+        "at":      datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def delivery_status() -> dict:
+    """Last send outcome per channel, for the Settings UI."""
+    return dict(_DELIVERY)
+
+
 def send_telegram(token: str, chat_id: str, text: str) -> None:
-    """POST a Markdown message to the Telegram Bot API. Raises on HTTP error."""
-    r = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"},
-        timeout=10,
-    )
-    r.raise_for_status()
+    """
+    POST a Markdown message to the Telegram Bot API. Raises on failure.
+
+    If Telegram rejects the Markdown itself ("can't parse entities" — typical
+    when an app name or error text contains an unbalanced "_" or "*"), the
+    message is re-sent as plain text instead of being dropped.
+    """
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    try:
+        r = requests.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}, timeout=10)
+        if r.status_code == 400 and "parse entities" in (r.text or ""):
+            r = requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=10)
+        if r.status_code == 401:
+            raise RuntimeError("Telegram rejected the bot token (401) — it may have been revoked.")
+        if r.status_code == 400:
+            raise RuntimeError("Telegram rejected the request (400) — check the chat ID.")
+        if r.status_code >= 400:
+            raise RuntimeError(f"Telegram returned HTTP {r.status_code}.")
+    except RuntimeError as exc:
+        _record_delivery("telegram", False, str(exc))
+        raise
+    except Exception as exc:                           # noqa: BLE001
+        # Never echo the exception text verbatim: requests embeds the full
+        # URL, and the URL contains the bot token.
+        detail = f"Could not reach Telegram ({type(exc).__name__})."
+        _record_delivery("telegram", False, detail)
+        raise RuntimeError(detail) from None
+    _record_delivery("telegram", True)
 
 
 def send_webhook(url: str, payload: dict) -> None:
     """POST a JSON payload to an arbitrary webhook URL. Best-effort."""
-    requests.post(url, json=payload, timeout=10)
+    try:
+        r = requests.post(url, json=payload, timeout=10)
+        if r.status_code >= 400:
+            _record_delivery("webhook", False, f"Endpoint returned HTTP {r.status_code}")
+            return
+    except Exception as exc:                           # noqa: BLE001
+        _record_delivery("webhook", False, str(exc))
+        return
+    _record_delivery("webhook", True)
 
 
 # ── Notify policy gate ────────────────────────────────────────────────────────
@@ -200,12 +262,7 @@ def _build_digest(apps: list, template: str | None = None) -> str:
     list_str  = "\n".join(lines)
     names_str = "\n".join(name_lines)
     date_str  = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    try:
-        return tmpl.format(count=len(apps), list=list_str, names=names_str, date=date_str)
-    except (KeyError, ValueError):
-        return DEFAULT_DIGEST_TEMPLATE.format(
-            count=len(apps), list=list_str, names=names_str, date=date_str,
-        )
+    return _fill(tmpl, {"count": len(apps), "list": list_str, "names": names_str, "date": date_str})
 
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -232,15 +289,7 @@ def dispatch_notifications(notify_list: list, flask_app) -> None:
         if digest == "immediate":
             tmpl = Settings.get("notify_template", "")
             for r in notify_list:
-                if tmpl:
-                    msg = _render_template(tmpl, r)
-                else:
-                    msg = (
-                        f"🐳 *Update: {r['name']}*\n"
-                        f"Current: `{r['version']}`  →  Latest: `{r['latest']}`\n"
-                        f"Bump: `{r['bump_type']}` · Source: {CH_LABELS.get(r['channel'], 'Registry')}\n"
-                        f"`{r['image']}`"
-                    )
+                msg = _render_template(tmpl, r)
                 if token and chatid:
                     try:
                         send_telegram(token, chatid, msg)
@@ -253,10 +302,14 @@ def dispatch_notifications(notify_list: list, flask_app) -> None:
                         log.warning("Webhook: %s", e)
         else:
             if _should_send_digest(digest):
+                # Same per-app gates as immediate mode: ignored version, snooze
+                # and notify_policy "never". ("major_only" needs the bump type,
+                # which is only known at check time, so it is not applied here.)
                 outdated = [
                     a for a in TrackedApp.query.all()
                     if a.status == "outdated"
-                    and not (a.ignored_version and a.latest_version == a.ignored_version)
+                    and (a.notify_policy or "always") != "never"
+                    and should_notify(a, "major")
                 ]
                 if outdated:
                     digest_tmpl = Settings.get("digest_template", "")

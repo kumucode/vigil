@@ -4,6 +4,268 @@ All notable changes to Vigil will be documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [3.0.1] — 2026-12-20
+
+Agent reliability release. Triggered by a real report: an app on an LXC host failed with
+*"Agent endpoint not found (/read) — is this a compatible Vigil agent?"* although the agent was
+running and fully compatible. No database changes; no API endpoints removed.
+
+### Fixed — why that error happened
+- **Every HTTP 404 from an agent was reported as "endpoint not found".** The agent also answers 404 for
+  "no compose file in that folder", so a wrong install path (typically the app's *data* folder, e.g. the
+  one mounted as `/config`, instead of the folder that holds `docker-compose.yml`) looked like an
+  incompatible agent. `services/agent_client.py` now keeps the agent's own message, a machine-readable
+  `code`, the exact `fix` command and `details` (`AgentError`, still a `RuntimeError`, so old callers work).
+  Only a genuine "unknown URL" answer is reported as an outdated agent.
+- **403 was reported as "check the token".** It now says what was actually denied (folder outside the
+  allowed paths, compose file unreadable/unwritable, …). A wrong token is still reported as one (401).
+- **Misleading update errors.** `update_executor` matched the bare word `docker` in any message and answered
+  "Docker permission denied — run `usermod -aG docker vigil-agent`" (also hard-coding the user name). It now
+  trusts the agent's classified answer; the wording lives in `agent_client.explain_read_error/explain_write_error`.
+- **A folder the agent cannot enter looked like a missing file.** On newer Pythons `exists()` swallows the
+  permission error, so a `700` folder produced "no compose file". The agent now walks the path and reports
+  *which* folder it cannot open.
+- **Agent crashed at start on Python 3.8/3.9** (Debian 11 LXC templates) because of `Path | None` annotations.
+- **Backups overwritten within the same second** — an update followed immediately by a revert restored
+  the *new* file. Backup names now include microseconds.
+- **Restores failed on files the agent does not own** (`shutil.copy2` tries to change mode/times). Restores and
+  backups now copy content only.
+- **Oversized request body produced two responses on one connection**; invalid JSON produced a 500. Both are
+  now clean 413/400 answers.
+- **Compose files named `compose.yml` / `compose.yaml` were not found.** Added (the historic names still win).
+- **`docker-compose` v1 hosts** are supported when `docker compose` is not available; the agent passes
+  `-f <file>` explicitly.
+- **Backend Dockerfile** copies agent files one by one — `vigil-setup.sh` is now included.
+
+### Added
+- **Test access** button (install-path field of *Customise* and the quick path dialog, `components/PathCheck.jsx`,
+  `POST /api/hosts/<id>/check-path`): checks allowed folder → can open → compose file → readable → modifiable →
+  backups → Docker, shows the failing step, the command that fixes it, and clickable "did you mean" folders
+  (found by looking for compose files that mount the folder you typed, similar folder names, children and parents).
+- **Agent v2.1**: `POST /check` (dry run), `GET /health` now reports version, user, allowed folders, Docker status;
+  several allowed folders (`allowed_base: /home,/opt/stacks`); `vigil-agent.py --check <dir>`, `--discover`, `--version`.
+- **`vigil-setup`** (`agent/vigil-setup.sh`, installed to `/usr/local/bin`): grant access to an app, `--scan`,
+  `--allow`, `--check`, `--status`, `--no-sandbox`.
+- **Installer v2.1**: detects running compose projects (container labels) and proposes the allowed folders;
+  grants access with ACLs (traverse on parents, rwx on the folder, rw on compose files, r on `.env`/`env_file`) —
+  owners do not change; fallback to ownership with a full undo record where ACLs are unsupported;
+  **Upgrade mode** when an agent exists (keeps token/certificates); works when started through a pipe (reads the
+  keyboard from `/dev/tty`); installs `python3-yaml`/`python3-cryptography` from the distro (pip alone fails on
+  Debian 12+, PEP 668); checks Python ≥ 3.8; turns systemd sandboxing off automatically when it cannot start
+  (`226/NAMESPACE`, unprivileged LXC without *nesting*); self-test as the agent user at the end.
+- Agents-tab **Test** now shows the reason when unreachable, warns when Docker is unusable for the agent, and
+  tells you when the agent is older than the one bundled with Vigil.
+- `tests/` — 33 stdlib `unittest` tests (agent over real HTTP with a fake `docker`, unprivileged-user permission
+  cases, the helper's ACL and ownership paths, uninstaller revert).
+
+### Security
+- Agent script, config and certificates are **root-owned** (agent group can read, not write). Previously the agent
+  user owned them, so a compromised agent could rewrite its own code or token file.
+- Config and private key are created with `umask 077` (no world-readable window); secrets reach the decryptor via
+  environment, not `argv`.
+- `/revert` accepts only backups created by the agent in that folder's `.vigil-backups`.
+- `uninstall.sh` reverts the recorded grants, and removes the agent user **only if the installer created it**
+  (it used to delete `vigil-agent` by name and never removed a custom user name).
+
+### Changed
+- `UpdateErrorDialog` troubleshooting: the *"Reset agent completely"* step ran `docker ps -aq | xargs docker stop`
+  and `docker system prune -af` (stops every container, deletes every unused image) and is gone. The steps now use
+  `vigil-setup --status/--check`, don't assume the agent's user name, and open on the step that matches the error.
+- Multi-line errors keep their line breaks (toasts, error boxes), and command blocks wrap instead of scrolling
+  under the Copy button.
+
+### Upgrade
+1. Rebuild Vigil so it serves the new agent files: `docker compose build --no-cache && docker compose up -d`
+   (never `down -v`).
+2. On each agent host: `curl -fsSL http://<vigil>/agent/install.sh -o install.sh && sudo bash install.sh` and choose
+   **[1] Upgrade**. Old agents keep working meanwhile — their errors are recognised and explained too.
+3. For the app that triggered this release: set its install path to the folder that contains
+   `docker-compose.yml` (the **Test access** button points at it), not to the `/config` data folder.
+
+### Not verified here
+The sandbox had no systemd, no ACL tools and no real LXC: the ACL branch was verified against a recording
+`setfacl` shim, the ownership fallback and permission diagnosis for real as an unprivileged user, and the
+systemd unit generation by inspecting the written file. First run on a real host should be `sudo vigil-setup --status`.
+
+## [3.0.0] — 2026-11-17
+
+A stabilisation and polish release. No database schema changes beyond one
+data-only migration (v20); no API endpoints removed; everything that worked in
+2.7.9 keeps working.
+
+### Fixed — bugs that failed silently
+
+**Frontend**
+- **Dashboard crashed on load** (`catDropRef is not defined`) — category-dropdown
+  state was referenced in `DashboardToolbar.jsx` but still declared in `App.jsx`.
+  It now lives in the toolbar.
+- **Category editor opened off-screen** — it had lost its anchor in the App.jsx
+  split and rendered below the page. It is now a proper centred dialog, with
+  Enter to save and Esc to close.
+- **Icon uploads were discarded** — the UI sent `data_uri`, the backend only read
+  `icon_data`, so every upload *cleared* the icon. Both keys are accepted now.
+- **Snooze never snoozed** — the UI sent `{days}`, the backend only read `{until}`
+  and stored an empty value. Both are accepted; snoozed apps now really skip
+  notifications and unattended updates.
+- **Saving Settings reset the notification template** — `notify_template` and
+  `scan_summary_notify` were not loaded into the form, so every save wrote the
+  defaults back.
+- **Theme choice was never stored** — `theme_preset` was sent but not accepted by
+  the API. It is now stored with the accent and applied on login and on the
+  login screen, so the theme follows you across browsers.
+- **Toasts dismissed each other early** — a stale timer from a previous toast
+  could close the current one.
+- **Enter in dialogs used stale form data** — the key handler's effect did not
+  list the Customise and Settings form state, so Enter saved an older copy of
+  the form. Also, Enter on a focused button ran *Save* instead of the button,
+  and Enter on the Security / Agents tabs saved and closed Settings. Enter now
+  saves only where a Save button exists and leaves buttons, links and menus alone.
+- **Error toasts showed raw JSON** (`{"error": "…"}`) — `api.js` now extracts the
+  message, and shows the HTTP status for HTML error pages (e.g. nginx 502).
+- **Icon search was unreachable** in the Customise dialog — restored, with
+  loading / offline / no-result states.
+- **Wizard spinner did not spin** (referenced a keyframe that does not exist).
+- **Notification preview was unescaped HTML** — the template is now escaped
+  before the Markdown preview is rendered.
+- **Wrong icon matches** — short path segments such as `web` or `ui` matched
+  unrelated icons (`openwebui`).
+
+**Backend**
+- **Creating or editing a category with keywords returned 500** — the list from
+  the UI was written straight into a text column. Keywords are normalised.
+- **Deleting a category orphaned its apps** under a key that no longer existed;
+  they now move to Uncategorized.
+- **Registry ports were parsed as tags** — `registry.lan:5000/team/app` became
+  image `registry.lan`, tag `5000/team/app` (compose import, image edit, JSON
+  restore). Digests (`@sha256:…`) are handled too.
+- **Changing only an image's tag wiped the app** — custom name, release-notes URL
+  and detected channel were reset. A tag change is now a version edit; only a
+  different repository resets derived data, and a custom name is kept.
+- **"Replace all" restore could leave the dashboard empty** — existing apps were
+  deleted and committed before the file was validated. Restore is now a single
+  transaction; duplicates, unknown host IDs and invalid URLs/icons are skipped.
+- **Notification templates with a stray brace** either fell back to the default
+  silently or (`{}`) aborted the whole notification run. Unknown placeholders
+  are now left as written, matching the Settings preview.
+- **Digests ignored per-app "Never" and snooze**.
+- **Telegram rejected messages containing `_` or `*`** in app names / errors;
+  Markdown errors now retry as plain text. Connection errors no longer echo the
+  request URL, which contains the bot token.
+- **Two scans could run at once** (scheduled + "Check updates"); a lock now lets
+  only one run.
+- **First scan only ran a full interval after a fresh install** (6 h by default).
+  It now runs ~2 minutes after the first boot.
+- **Invalid settings were half-saved** — values are validated first (accent,
+  theme, intervals, schedule, time, webhook URL) and nothing is written unless
+  all are valid.
+- **The default logo came back after removal** — see *Logo* below.
+
+### Changed — UI and UX
+
+**Top bar** (`components/Topbar.jsx`)
+- One primary action (**Add app**). *Check updates* carries the scheduler health
+  dot. Compose import, backup restore and backup export share one
+  **Import / Export** menu. Grid/table is a segmented control.
+- **Sign out moved into the account menu** (avatar), away from Settings, so it
+  cannot be hit by accident.
+- All controls share one 38 px height and 16 px icon size.
+- Search: `/` to focus, Esc to clear, clear button.
+- Responsive: labels fold into icons ≤ 1180 px, search takes its own row
+  ≤ 860 px, the theme toggle moves into the account menu ≤ 560 px. Nothing leaves
+  the viewport down to 360 px.
+
+**Text clipping**
+- Font stacks always end in system fallbacks. Vigil runs on LANs where Google
+  Fonts may be unreachable; a bare `'Syne'` fell back to Times and broke metrics.
+- No line-height below 1.3 on text with descenders; no text under 11 px.
+- Long app names wrap to two lines, then ellipsize; every truncated value has a
+  `title` with the full text. Card error messages clamp to three lines and expand
+  on click. Table columns can no longer be pushed wider than the table; below
+  ~1040 px the table scrolls inside its own frame.
+- Card and row menus render in a portal and flip to stay on screen, so they are
+  never clipped by the card or table frame.
+
+**Logo**
+- The official logo (the squirrel with the radar dish) now ships with the
+  frontend as a clean transparent PNG (`src/assets/vigil-logo.png`), cropped
+  to the artwork. In 2.x it was a JPEG on black stored in the database; the
+  black was removed in the browser by a darkness threshold, which left rough
+  edges, and it was re-seeded on every boot so removing it never stuck.
+  Seeding is removed and migration v20 clears the stored copy **only if it is
+  the untouched seed**. Uploaded logos are never changed.
+- The logo is landscape, so it is now sized by height with automatic width
+  (it used to sit in a square box). Same logo in the top bar, login and
+  change-password screens, Settings → Branding preview, favicon and README.
+
+**Colour and contrast** — measured WCAG contrast of label / text against its
+background. Hues and button treatments are unchanged; fill opacities and text
+tones were moved to the lowest values that reach AA (4.5:1).
+
+| Element | v2.7.9 | v3.0 |
+|---|---|---|
+| Warm Vintage — Primary / Save | 3.4:1 | 4.7:1 |
+| Warm Vintage — Danger / Remove | 2.8:1 | 4.8:1 |
+| Warm Vintage — Success / Confirm | 2.9:1 | 5.0:1 |
+| Warm Vintage — Test | 2.7:1 | 4.7:1 |
+| Warm Vintage — Close | 4.3:1 | 4.9:1 |
+| Warm Vintage — "Outdated" text | 3.7:1 | 5.0:1 |
+| Warm Vintage — "Up to date" text | 2.6:1 | 5.3:1 |
+| Warm Vintage — Add app | 4.0:1 | 5.6:1 |
+| Nordic — Danger / Remove | 2.9:1 | 4.9:1 |
+| Nordic — Success / Confirm | 3.0:1 | 5.0:1 |
+| Nordic — Test | 3.9:1 | 5.9:1 |
+| Nordic — "Outdated" text | 3.0:1 | 4.6:1 |
+| Nordic — "Up to date" text | 2.6:1 | 5.3:1 |
+| Nordic — Add app | 4.1:1 | 5.7:1 |
+| Slate — Primary / Save | 2.7:1 | 5.7:1 |
+| Slate — Danger / Remove | 2.3:1 | 4.9:1 |
+| Slate — Success / Confirm | 2.3:1 | 5.0:1 |
+| Slate — Test | 3.1:1 | 4.7:1 |
+| Slate — "Outdated" text | 3.7:1 | 4.7:1 |
+| Slate — "Up to date" text | 2.6:1 | 5.4:1 |
+| Slate — Add app | 4.0:1 | 5.6:1 |
+| Carbon — Close | 4.3:1 | 6.6:1 |
+| Midnight — Close | 4.2:1 | 6.9:1 |
+
+- New `C.accentText` token: a readable variant of the (free-form) accent,
+  nudged until it reaches 4.5:1. Accent-coloured *text and icons* use it; fills
+  and borders keep the exact accent. All remaining hardcoded colours in
+  components were moved onto tokens.
+- Status counters double as filters. The status pills under them are now
+  **All · Outdated · OK · Pinned · Error · Unknown** — **Pinned is new** (2.7.9
+  had no way to filter pinned apps) — always all six, each with a live count.
+- The Telegram, schedule and toggle controls use shared `.opt-btn` / `.switch`
+  classes; the timezone picker and tooltips follow the theme.
+
+### Restructured — file splits (every file now < 1,500 lines)
+
+| Was | Now |
+|---|---|
+| `App.jsx` (1,465 lines) | `App.jsx` (~640) + `hooks/useApps.js`, `hooks/useCategories.js`, `hooks/useHostWizard.js`, `hooks/useIconSearch.js`, `hooks/useColumnLayout.js`, `hooks/useToast.js`, `components/Topbar.jsx`, `components/CompactTable.jsx`, `components/Toast.jsx`, `dialogs/UpdateErrorDialog.jsx` |
+| `hooks/useTheme.js` (557) | `hooks/useTheme.js` (state) + `theme/palettes.js` (tokens) + `theme/globalCss.js` (stylesheet) |
+| `dialogs/SettingsDialog.jsx` (1,127) | `SettingsDialog.jsx` (shell) + `dialogs/settings/{Notifications,Telegram,Appearance,Branding,Security,Agents,System}Tab.jsx` + `BackupCodesDialog.jsx` |
+| `components/BackupMenu.jsx` | replaced by the generic `components/DropdownMenu.jsx` |
+| `components/LogoSVG.jsx` (shield SVG) | `components/BrandLogo.jsx` + `assets/vigil-logo.png` (official logo) |
+| `pages/LoginScreen.jsx`, `ChangePasswordScreen.jsx` | share `pages/AuthShell.jsx` |
+
+### Removed
+- `backend/_default_logo.py` (26 KB base64 JPEG) — the logo now ships with the frontend; see *Logo*.
+- Unused exports: `STATUS_COLORS`, `LogoutIcon`, the never-imported
+  `SPACE / RADIUS / BTN / TYPE / FOCUS_RING` tables in `designTokens.js`.
+- `scheduler._check_one` / `_send_webhook` compatibility aliases (no callers).
+- Unused imports in `ca.py`, `routes/hosts.py`, `routes/settings.py`,
+  `categories.py`, `agent/vigil-agent.py`.
+
+### Upgrade notes
+- Run the usual full rebuild (`docker compose down && docker compose build
+  --no-cache && docker compose up -d`). Never use `down -v`.
+- Migration **v20** runs automatically (data only, no schema change).
+- Your browser's theme choice is pushed to the server the first time you change
+  theme or press *Save changes* in Settings; until then each browser keeps its
+  own.
+- `npm run dev` now proxies to `http://localhost:5000`; set `VIGIL_API_TARGET`
+  to override (e.g. `http://backend:5000` inside Compose).
+
 ## [2.7] — 2026-06-25
 
 ### Added — Design System & Appearance
