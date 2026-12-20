@@ -17,6 +17,8 @@ SERVICE_NAME="vigil-agent"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 AGENT_DIR="/opt/vigil-agent"
 CONFIG_DIR="/etc/vigil-agent"
+AGENT_USER="vigil-agent"      # replaced by the real value from setup.env below
+USER_CREATED="unknown"        # true = the installer created the user, so it may remove it
 AGENT_PORTS=(7777 7778 7779)
 STOP_TIMEOUT=10    # seconds to wait for graceful systemd shutdown
 
@@ -41,11 +43,18 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+if [[ -f "${CONFIG_DIR}/setup.env" ]]; then
+    # shellcheck disable=SC1091
+    source "${CONFIG_DIR}/setup.env"
+fi
+
 echo "  This will remove:"
 echo "    • systemd service   (${SERVICE_NAME})"
 echo "    • agent files       (${AGENT_DIR})"
 echo "    • config + certs    (${CONFIG_DIR})"
-echo "    • system user       (vigil-agent, if it exists)"
+echo "    • vigil-setup helper, and the folder access it granted (ACL entries / ownership changes)"
+echo "    • system user       (${AGENT_USER}, only if the installer created it)"
+echo "  Your compose files, data and .vigil-backups folders are NOT touched."
 echo ""
 read -rp "  Continue? [y/N]: " CONFIRM
 [[ "${CONFIRM:-N}" =~ ^[Yy]$ ]] || { echo "  Cancelled."; exit 0; }
@@ -205,6 +214,28 @@ if [[ $PORT_FAIL -gt 0 ]]; then
     warn "${PORT_FAIL} port(s) could not be freed — you may need to reboot or investigate manually"
 fi
 
+# ── STEP 3b: Undo the folder access vigil-setup granted ───────────────────────
+#
+# granted.list records every ACL entry, ownership change and permission bit that
+# was added, so it can be reverted exactly. Nothing is guessed.
+#
+GRANTED_LIST="${CONFIG_DIR}/granted.list"
+if [[ -f "$GRANTED_LIST" ]]; then
+    info "Reverting folder access granted to the agent..."
+    REVERTED=0
+    while IFS=$'\t' read -r KIND TARGET EXTRA; do
+        [[ -e "$TARGET" ]] || continue
+        case "$KIND" in
+            acl)    command -v setfacl &>/dev/null && setfacl -x "u:${AGENT_USER}" "$TARGET" 2>/dev/null && REVERTED=$((REVERTED + 1));;
+            chown)  [[ -n "$EXTRA" ]] && chown "$EXTRA" "$TARGET" 2>/dev/null && REVERTED=$((REVERTED + 1));;
+            chmod)  [[ -n "$EXTRA" ]] && chmod "$EXTRA" "$TARGET" 2>/dev/null && REVERTED=$((REVERTED + 1));;
+        esac
+    done < "$GRANTED_LIST"
+    success "Reverted ${REVERTED} permission change(s)"
+else
+    info "No grant record found (agent installed before v2.1) — nothing to revert"
+fi
+
 # ── STEP 4: Remove application and config directories ────────────────────────
 if [[ -d "$AGENT_DIR" ]]; then
     rm -rf "$AGENT_DIR"
@@ -227,9 +258,17 @@ if [[ -f /usr/local/bin/vigil-setup ]]; then
 fi
 
 # ── STEP 6: Remove system user ───────────────────────────────────────────────
-if id "vigil-agent" &>/dev/null; then
-    userdel vigil-agent 2>/dev/null || true
-    success "Removed system user 'vigil-agent'"
+# Only when the installer created it. A user that existed before (and was merely
+# reused) is never deleted. Installs from before v2.1 recorded nothing: for those
+# the default 'vigil-agent' user is removed only if its description says it is ours.
+if [[ "$AGENT_USER" != "root" ]] && id "$AGENT_USER" &>/dev/null; then
+    if [[ "$USER_CREATED" == "true" ]] || \
+       { [[ "$USER_CREATED" == "unknown" ]] && getent passwd "$AGENT_USER" | grep -q "Vigil Agent"; }; then
+        userdel "$AGENT_USER" 2>/dev/null || true
+        success "Removed system user '${AGENT_USER}'"
+    else
+        info "Kept user '${AGENT_USER}' (it existed before the agent was installed)"
+    fi
 fi
 
 # ── STEP 7: Firewall cleanup (cosmetic only — does not free ports) ────────────
